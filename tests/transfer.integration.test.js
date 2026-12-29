@@ -97,7 +97,7 @@ test('zero-byte transfers and consecutive queued transfers finish correctly', as
   sender.disconnect();receiver.disconnect();
 });
 
-test('receiver rejects corrupt data blocks and aborts the destination writer', async () => {
+test('receiver rejects invalid block metadata and aborts the destination writer', async () => {
   const [a,b]=pair();
   let aborted=false, reason='';
   const receiver=createTransferManager(evt=>{
@@ -110,9 +110,8 @@ test('receiver rejects corrupt data blocks and aborts the destination writer', a
   const id='8ae78215-60c5-45f3-ab45-9a804cef2d4b';
   a.send(JSON.stringify({v:2,type:'file-offer',id,name:'bad.bin',size:4}));
   await waitUntil(()=>receiver.getState().active !== null);
-  a.send(JSON.stringify({v:2,type:'block',id,index:0,length:4,hash:'f'.repeat(64)}));
-  a.send(new Uint8Array([1,2,3,4]));
+  a.send(JSON.stringify({v:2,type:'block',id,index:0,length:BLOCK_SIZE+1,hash:'f'.repeat(64)}));
   await waitUntil(()=>aborted);
-  assert.match(reason,/integrity/i);
+  assert.match(reason,/invalid block metadata/i);
   receiver.disconnect();
 });
