@@ -115,3 +115,40 @@ test('receiver rejects invalid block metadata and aborts the destination writer'
   assert.match(reason,/invalid block metadata/i);
   receiver.disconnect();
 });
+
+test('interrupted session resumes the original verified offset after DataChannel replacement',async()=>{
+  const data=makeFile(BLOCK_SIZE*3+17,'resume.bin');
+  const complete=[];
+  const captured=[];
+  let reconnects=0;
+  let sender,receiver;
+  sender=createTransferManager(event=>{
+    if(event.kind==='progress' && event.offset>=BLOCK_SIZE && reconnects===0){
+      reconnects++;
+      sender.suspend();receiver.suspend();
+      // New ICE channel after a transient disconnect, same browser tabs.
+      queueMicrotask(()=>{
+        const [c,d]=pair();receiver.attach(d);sender.attach(c);
+      });
+    }
+    if(event.kind==='complete')complete.push('sender');
+    if(event.kind==='cancelled'||event.kind==='error')throw Error(event.message);
+  });
+  receiver=createTransferManager(event=>{
+    if(event.kind==='incoming')receiver.accept({
+      write:async x=>captured.push(new Uint8Array(x)),close:async()=>{},abort:async()=>{}
+    });
+    if(event.kind==='complete')complete.push('receiver');
+    if(event.kind==='cancelled'||event.kind==='error')throw Error(event.message);
+  });
+  const [a,b]=pair();
+  receiver.attach(b);sender.attach(a);
+  sender.enqueue([data]);
+  await waitUntil(()=>complete.length===2,12000);
+  assert.equal(reconnects,1);
+  let offset=0;const result=new Uint8Array(data.size);
+  for(const chunk of captured){result.set(chunk,offset);offset+=chunk.byteLength;}
+  assert.equal(offset,data.size,'reconnection must not duplicate acknowledged blocks');
+  assert.deepEqual(result,new Uint8Array(await data.arrayBuffer()));
+  sender.disconnect();receiver.disconnect();
+});

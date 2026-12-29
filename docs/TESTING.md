@@ -1,50 +1,41 @@
-# Verification and benchmark methodology
+# PeerDrop testing
 
-## CI matrix
-GitHub Actions runs Node.js tests on Node 22, a Vite production build, and an automated protocol loopback benchmark. Test artifacts should be treated as automated checks, not proof that real WebRTC paths and mobile browsers work.
-
+## Automated gates
 ```bash
 npm install
-npm run check
+npm run test:coverage
+npm run build
 npm run benchmark -- 8
+npx playwright install chromium
+npm run test:e2e
 ```
 
-Benchmark CLI outputs JSON with an explicit `in-process-protocol-only` label. It exercises file block slicing, SHA-256, framing and ACKs in one JS process. **Do not quote it as real-world throughput.**
+The Playwright test launches the built app locally and runs two Chromium browser
+contexts: (1) room join and WebRTC handshake, (2) a real DataChannel small-file transfer
+that produces a downloaded file. Browser tests use local loopback, not mobile data,
+TURN, real phones, or high-latency networks.
 
-## Real browser acceptance matrix
+The in-process benchmark is only a protocol performance regression test.
+Its MiB/s number must NOT be used as an actual throughput marketing claim.
 
-| Case | Steps | Expected |
-|---|---|---|
-| Same Wi-Fi | laptop Chrome to phone browser, 3 photos | all downloaded, SHA-256 blocks accepted |
-| Different networks | laptop Wi-Fi / mobile 5G | path established or documented STUN limitation |
-| TURN | temporarily force relay via ICE transport policy (test deployment) | Network X-Ray reports TURN relayed |
-| Zero byte | send empty file | completes and downloads |
-| Multiple files | queue 5 files | sequential offers, all accepted |
-| Large file | 300 MB to Chrome/Edge desktop | streamed to disk, memory remains bounded |
-| Mobile large file | 300 MB to unsupported browser | explicit limitation, no crash |
-| Pause | pause during 20 MB transfer | finishes current block, waits before next |
-| Cancel | cancel before and after first block | no completed file is reported |
-| Disconnect | switch off mobile connectivity | interrupted status, no false completion |
-| Expiry | wait >30 min | room expires and new code required |
-| Abuse | >12 join/create attempts over WebSocket | rate-limit errors; counters increased |
-| UI | phone portrait, tablet, laptop | controls usable with keyboard, light/dark legible |
+Node integration tests exercise verified blocks, a multi-file queue, zero-byte
+files, invalid block rejection, and new-channel resume at a verified offset.
 
-Log each manual result with device/browser versions, file size, network, route (direct/TURN), elapsed time, peak memory if measurable, and failure reproduction. Do not put personal IPs or sensitive filenames into public bug reports.
+## Real device test matrix — operator verification required
+- [ ] Desktop Chrome ↔ Android Chrome, same Wi-Fi
+- [ ] Desktop Chrome Wi-Fi ↔ Android Chrome 5G
+- [ ] iOS Safari ↔ desktop Chrome
+- [ ] Restrictive network with dedicated TURN relay
+- [ ] 50 MB, 100 MB and 300 MB received file
+- [ ] 3 files queued with individual confirmations
+- [ ] Pause, resume, cancel and interrupted network
+- [ ] Resume after ICE renegotiation without browser refresh
+- [ ] Browser reload: clear indication that transfer must restart
+- [ ] Theme, keyboard navigation, contrast, mobile viewport usability
 
-### Example local benchmark record
+Record browser versions, device, route, file size, elapsed seconds and results.
+No sensitive room codes, file names or private IPs in public reports.
 
-```text
-Date:
-Sender device/browser:
-Receiver device/browser:
-Connection topology:
-ICE route:
-File size / type:
-Duration:
-Rate (MiB/s):
-Peak receiver memory (if available):
-Result / errors:
-```
-
-### Regression gate
-CI success + successful physical-device transfer + no unexpected behavior in Network X-Ray before tagging a stable release.
+## Quality thresholds
+Automatic CI passing is necessary, not sufficient. Do not claim cross-browser
+or cross-network reliability until physical tests are completed.

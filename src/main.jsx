@@ -61,17 +61,20 @@ function App() {
       setActivity(null); setIncoming(null); notify(result.message || 'Transfer declined');
     }
     if (result.kind === 'error' || result.kind === 'interrupted') notify(result.message || 'Transfer interrupted');
+    if (result.kind === 'resuming') setActivity(old => old ? {...old,status:'resuming'} : old);
+    if (result.kind === 'resumed') { setActivity(old => old ? {...old,status:'receiving'} : old); notify('Resuming from last verified block'); }
     if (result.kind === 'connected') { setPeer('connected'); notify('Peer connected. Ready to transfer.'); }
     if (result.kind === 'disconnected') setPeer('disconnected');
   };
   const trackRef = useRef(track); trackRef.current = track;
   if (!transfer.current) transfer.current = createTransferManager(evt => trackRef.current(evt));
   const signal = body => { if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(body)); };
-  const clearPeer = () => {
-    transfer.current.disconnect();
+  const clearPeer = (preserveTransfer = false) => {
+    if(preserveTransfer) transfer.current.suspend(); else transfer.current.disconnect();
     try { dataChannel.current?.close(); rtc.current?.close(); } catch {}
     dataChannel.current = null; rtc.current = null; pendingIce.current = [];
-    setIncoming(null); setActivity(null); setQueue([]); setPeer('waiting'); setDiagnostics(null);
+    if(!preserveTransfer) { setIncoming(null); setActivity(null); setQueue([]); }
+    setPeer('waiting'); setDiagnostics(null);
   };
   const attachChannel = channel => {
     dataChannel.current = channel;
@@ -88,7 +91,7 @@ function App() {
     } finally { makingOffer.current = false; }
   };
   const initRTC = async initiator => {
-    clearPeer(); isInitiator.current = initiator;
+    clearPeer(true); isInitiator.current = initiator;
     setPeer('connecting');
     let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
     try {
@@ -139,7 +142,7 @@ function App() {
       if (rtc.current?.remoteDescription) {
         try { await rtc.current.addIceCandidate(msg.data); } catch (e) { console.warn('ICE candidate rejected', e); }
       } else pendingIce.current.push(msg.data);
-    } else if (msg.type === 'peer-left') { clearPeer(); notify('The other device left. Waiting for a device to join.'); }
+    } else if (msg.type === 'peer-left') { clearPeer(true); notify('The other device left. A new connection can resume a pending transfer.'); }
     else if (msg.type === 'error') notify(msg.message);
   };
   handler.current = handleSignal;
@@ -149,14 +152,18 @@ function App() {
       if (!mounted) return;
       socket = new WebSocket(wsEndpoint()); ws.current = socket;
       setServer('connecting');
-      socket.onopen = () => { setServer('online'); notify(''); };
+      socket.onopen = () => {
+        setServer('online'); notify('');
+        // Recover signaling without losing browser-held File references and transfer checkpoints.
+        if(roomRef.current) socket.send(JSON.stringify({type:'join',code:roomRef.current}));
+      };
       socket.onmessage = event => {
         try { Promise.resolve(handler.current(JSON.parse(event.data))).catch(e => notify(e.message)); } catch {}
       };
       socket.onclose = () => {
         if (!mounted) return;
-        setServer('offline'); clearPeer(); setRoom(''); roomRef.current = '';
-        notify('Server disconnected. Reconnecting; create a fresh room when online.');
+        setServer('offline'); clearPeer(true);
+        notify('Signaling interrupted. Reconnecting to the same room…');
         retry = setTimeout(connect, 2500);
       };
     };
@@ -295,7 +302,7 @@ function App() {
               {activity && <div className="v2-active">
                 <div className="v2-active-top"><span className="v2-file-icon">{React.createElement(iconFor(activity.name || ''))}</span><div><strong>{activity.name}</strong><small>{bytes(activity.size || 0)} · {activity.role === 'sender' ? 'Sending' : 'Receiving'}</small></div><b>{activity.percent || 0}%</b></div>
                 <div className="progress-track"><span style={{ width: (activity.percent || 0) + '%' }}/></div>
-                <div className="v2-active-info"><span>{({awaiting:'Waiting for acceptance',sending:'Transferring',receiving:'Receiving',paused:'Paused',verifying:'Verifying delivery',complete:'Verified & complete',interrupted:'Connection interrupted'})[activity.status] || 'Preparing'}</span><span>{activity.speed ? bytes(activity.speed) + '/s' : '—'}</span></div>
+                <div className="v2-active-info"><span>{({awaiting:'Waiting for acceptance',sending:'Transferring',receiving:'Receiving',paused:'Paused',resuming:'Resuming verified blocks',verifying:'Verifying delivery',complete:'Verified & complete',interrupted:'Connection interrupted'})[activity.status] || 'Preparing'}</span><span>{activity.speed ? bytes(activity.speed) + '/s' : '—'}</span></div>
                 {activity.status === 'sending' && <button className="subtle-button" onClick={() => transfer.current.pause()}><Pause size={16}/> Pause</button>}
                 {activity.status === 'paused' && activity.role === 'sender' && <button className="subtle-button" onClick={() => transfer.current.resume()}><Play size={16}/> Resume</button>}
                 {activity.status === 'complete' ? <button className="subtle-button" onClick={() => setActivity(null)}><Check size={16}/> Done</button> :

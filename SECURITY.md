@@ -1,33 +1,30 @@
-# Security policy and threat model
+# PeerDrop security policy
 
-## Reporting
+Report security issues privately via GitHub's Security tab if enabled.
+Never publish room codes, file contents or private network candidates.
 
-Please report sensitive issues privately using GitHub's **Report a vulnerability** feature (Security tab) when available. Do not publish private room codes, file contents or peer addresses in public issues.
+WebRTC encrypts file data in transit with DTLS. The Node.js signaling server
+only relays SDP/ICE messages and maintains ephemeral room membership.
+The optional TURN relay carries encrypted WebRTC traffic but can observe metadata.
 
-## What PeerDrop protects
+SHA-256 per block detects accidental content corruption, not malicious peers.
+Room codes are bearer credentials, not cryptographic identity authentication.
+An attacker with a room link can join an available room. Users should verify
+the intended recipient out of band for confidential files.
 
-- WebRTC DataChannels use DTLS in transit.
-- Server does not receive file contents; STUN and TURN configuration are limited to connectivity.
-- Receiving a file requires explicit user acceptance.
-- Receiver validates per-block SHA-256 and file length before acknowledging.
-- Signaling uses WebSocket origin checks, room caps, per-connection and per-source-IP admission/rate limits, message size limits and role validation.
-- Short-lived Coturn REST credentials are generated server-side when a shared secret is supplied.
-- No persistent remote file database. Client history stores only file metadata in localStorage.
+The server has origin checks, limits on room size/messages/SDP and ICE,
+connection admission controls, and timed rooms. Rate limits are in-memory,
+not distributed, and shared reverse proxies may cause multiple real clients
+to share the same source-IP bucket. Do not claim resistance to distributed abuse.
 
-## What PeerDrop does NOT protect yet
+Streaming can exceed 100 MiB only when the receiving browser supports direct
+filesystem saving. Keep file names and history on your local browser private.
+Temporary receiver writes may be aborted on cancellation. Resumption after
+new DataChannel negotiation exists while tabs remain open; browser reload
+recovery is not implemented.
 
-- A six-character room code is a bearer invitation; an attacker who knows it may race the intended recipient. Out-of-band verification is required.
-- Per-block SHA-256 is **not peer authentication** and should not be marketed as such.
-- Traffic through TURN is encrypted end to end by WebRTC, but TURN operator can observe traffic metadata.
-- File names, transfer history and timestamps are visible to users of the local browser profile.
-- Browser memory consumption for downloads is bounded by the in-memory 100 MiB cap, but hardware/back-end behavior varies.
-- Rate limiting is **in-process and keyed to socket remote address**; users behind shared proxies may share a bucket. At internet scale use a trusted reverse proxy or shared rate limiter.
-- No cryptographically authenticated pairing, no resumable transfer after refresh, no file malware scanning and no multi-instance room coordination.
+TURN_SHARED_SECRET is strictly server-side. TURN_URLS must point to a real
+relay you administer or trust; exposing a fake relay is worse than documenting
+the missing infrastructure.
 
-## Deployment and secrets
-
-Use HTTPS/WSS. Store `TURN_SHARED_SECRET` in your hosting provider's encrypted environment settings, never source control. Rotate leaked secrets. Restrict TURN relay ports and monitor resource consumption. Do not put TURN shared secrets in `VITE_*` environment variables. Never expose raw ICE candidates, private IP addresses, session codes or peer identifiers in logs.
-
-## Operational recommendation
-
-Treat PeerDrop as a privacy-focused open-source application, not a formally audited secure messenger. Avoid claiming regulatory compliance or independently audited end-to-end identity authentication.
+No independent penetration test or formal audit has been conducted.

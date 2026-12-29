@@ -1,21 +1,17 @@
 # Changelog
 
+## 2.2.0 — December 29, 2026
+- Retain active transfer checkpoints while the tab stays open across peer reconnection.
+- Negotiate verified receiver byte offset on a newly established data channel.
+- Guard asynchronous sender work against stale channel generations.
+- Add browser end-to-end tests using Chromium / real WebRTC DataChannels.
+- Document the distinct limitations of transient recovery and browser reload.
+- Add updated browser testing and operational release checklists.
+
 ## 2.1.0 — December 29, 2026
-
-### Added
-- In-process per-source-IP connection admission and room-attempt limits.
-- Aggregate, privacy-conscious health/ready operational endpoints.
-- Signaling message-size and initiator/answerer-role checks.
-- Transfer acknowledgement timeout and guarded post-cancellation writes.
-- Loopback protocol regression tests for multi-block, zero-byte, queue and corruption handling.
-- Repeatable local protocol benchmark and browser acceptance matrix.
-- Architecture, threat model and production release notes.
-
-### Known limits
-- TURN relay infrastructure is not provisioned by this release.
-- Full interrupted-transfer persistence and peer identity authentication remain outstanding.
-- Public production deployment and CI do not substitute for physical-device compatibility testing.
+- Signaling and transfer validation, basic metrics and logging.
+- Protocol integration tests and deterministic in-process benchmark.
+- Architecture, security documentation, deployment checklist.
 
 ## 2.0.0 — December 29, 2026
-- Streaming WebRTC DataChannel transfer engine, 256 KiB SHA-256 verified blocks, file queues, browser-local history.
-- QR pairing, Network X-Ray, redesigned light/dark interface, PWA shell.
+- Streaming verified blocks, queue, QR device pairing, network diagnostics, theme/PWA.

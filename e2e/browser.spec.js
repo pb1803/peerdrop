@@ -1,0 +1,49 @@
+import {test,expect} from '@playwright/test';
+
+test('landing screen and cross-tab QR invitation workflow',async({browser})=>{
+  const a=await browser.newContext();
+  const b=await browser.newContext();
+  try{
+    const pageA=await a.newPage();
+    const pageB=await b.newPage();
+    await pageA.goto('/');
+    await expect(pageA.getByRole('button',{name:/create a new room/i})).toBeEnabled();
+    await pageA.getByRole('button',{name:/create a new room/i}).click();
+    await expect(pageA.getByText('YOUR ROOM CODE')).toBeVisible();
+    const code=(await pageA.locator('.v2-code').innerText()).trim();
+    expect(code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+    await pageB.goto('/?room='+code);
+    await pageB.locator('#joinCode').fill(code);
+    await pageB.getByRole('button',{name:'Join room'}).click();
+    await expect(pageA.getByText('Securely connected')).toBeVisible({timeout:25000});
+    await expect(pageB.getByText('Securely connected')).toBeVisible({timeout:25000});
+    await pageA.getByRole('button',{name:/network x-ray/i}).click();
+    await expect(pageA.getByText('Connection path')).toBeVisible();
+  }finally{await a.close();await b.close();}
+});
+
+test('transfer small file over real browser WebRTC DataChannel',async({browser})=>{
+  const a=await browser.newContext({acceptDownloads:true});
+  const b=await browser.newContext({acceptDownloads:true});
+  try{
+    const sender=await a.newPage(),receiver=await b.newPage();
+    // File System Access picker is not automatable reliably; use the in-memory <=100 MiB fallback.
+    await receiver.addInitScript(()=>{
+      Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true});
+    });
+    await sender.goto('/');await receiver.goto('/');
+    await sender.getByRole('button',{name:/create a new room/i}).click();
+    const code=(await sender.locator('.v2-code').innerText()).trim();
+    await receiver.locator('#joinCode').fill(code);
+    await receiver.getByRole('button',{name:'Join room'}).click();
+    await expect(sender.getByText('Securely connected')).toBeVisible({timeout:25000});
+    await expect(receiver.getByText('Securely connected')).toBeVisible({timeout:25000});
+    await sender.locator('input[type=file]').setInputFiles({name:'hello.txt',mimeType:'text/plain',buffer:Buffer.from('PeerDrop end-to-end browser transfer test')});
+    await expect(receiver.getByText('Incoming file')).toBeVisible({timeout:10000});
+    const downloadPromise=receiver.waitForEvent('download',{timeout:25000});
+    await receiver.getByRole('button',{name:/accept & save/i}).click();
+    const download=await downloadPromise;
+    expect(download.suggestedFilename()).toBe('hello.txt');
+    await expect(sender.getByText('Verified & complete')).toBeVisible({timeout:10000});
+  }finally{await a.close();await b.close();}
+});

@@ -29,6 +29,8 @@ export function createTransferManager(emit = () => {}) {
   let channel = null, active = null, queue = [], incoming = null, receivingChain = Promise.resolve(), pumping = false, sentAt = 0;
   let paused = false;
   let ackTimer = null;
+  let channelGeneration = 0;
+  const connected = () => channel?.readyState === 'open';
   const clearAckTimer = () => { if (ackTimer) clearTimeout(ackTimer); ackTimer = null; };
   const notify = (kind, extra = {}) => emit({ kind, ...extra });
   const control = m => {
@@ -46,7 +48,7 @@ export function createTransferManager(emit = () => {}) {
   };
   const clearActive = () => { clearAckTimer(); active = null; incoming = null; paused = false; pumping = false; };
   const offerNext = () => {
-    if (active || !queue.length || channel?.readyState !== 'open') return;
+    if (active || !queue.length || !connected()) return;
     const file = queue.shift();
     notify('queue', { entries: queue.map(f => ({ name:f.name, size:f.size })) });
     active = { role: 'sender', file, id: crypto.randomUUID(), name: file.name, size: file.size,
@@ -72,36 +74,38 @@ export function createTransferManager(emit = () => {}) {
         active.status !== 'sending' || channel?.readyState !== 'open') return;
     pumping = true;
     const a = active;
+    const generation = channelGeneration;
     try {
       if (a.offset === a.size) {
         control({ type: 'done', id: a.id, size: a.size });
         a.status = 'verifying'; progress(); return;
       }
       const segment = await a.file.slice(a.offset, Math.min(a.offset + BLOCK_SIZE, a.size)).arrayBuffer();
-      if (active !== a || paused) return;
+      if (active !== a || paused || generation !== channelGeneration) return;
       const hash = await hashBuffer(segment);
-      if (active !== a || paused) return;
+      if (active !== a || paused || generation !== channelGeneration) return;
       const data = new Uint8Array(segment);
       a.awaitingAck = true;
       if (!control({ type: 'block', id: a.id, index: a.offset, length: data.length, hash })) {
         throw Error('Connection closed');
       }
       for (let offset = 0; offset < data.length; offset += FRAME_SIZE) {
-        if (active !== a) return;
+        if (active !== a || generation !== channelGeneration) return;
         await waitForBackpressure();
-        if (active !== a) return;
+        if (active !== a || generation !== channelGeneration) return;
         channel.send(data.subarray(offset, Math.min(offset + FRAME_SIZE, data.length)));
       }
+      if (generation !== channelGeneration) return;
       sentAt = nowMs();
       clearAckTimer();
       ackTimer = setTimeout(() => {
-        if (active === a && a.awaitingAck) cancel('Receiver did not acknowledge the block within 45 seconds');
+        if (active === a && generation === channelGeneration && a.awaitingAck) cancel('Receiver did not acknowledge the block within 45 seconds');
       }, 45000);
     } catch (error) {
-      if (active === a) { a.status = 'interrupted'; notify('interrupted', { message: error.message, id: a.id }); }
+      if (active === a && generation === channelGeneration) { clearAckTimer(); a.status = 'interrupted'; a.awaitingAck = false; notify('interrupted', { message: error.message, id: a.id }); }
     } finally {
       pumping = false;
-      if (active === a && !paused && !a.awaitingAck && a.status === 'sending') queueMicrotask(() => pump());
+      if (active === a && generation === channelGeneration && !paused && !a.awaitingAck && a.status === 'sending') queueMicrotask(() => pump());
     }
   }
   async function consume(raw) {
@@ -110,6 +114,12 @@ export function createTransferManager(emit = () => {}) {
       try { m = JSON.parse(raw); } catch { return; }
       if (!m || m.v !== 2 || typeof m.type !== 'string') return;
       if (m.type === 'file-offer') {
+        // A reconnecting sender repeats the same offer. Receiver only resumes the original ID and metadata.
+        if (validOffer(m) && active?.role === 'receiver' && active.id === m.id && active.name === m.name && active.size === m.size && active.status === 'interrupted') {
+          active.block = null; active.status = 'receiving';
+          control({ type:'accept', id:active.id, offset:active.received });
+          notify('resumed', {id:active.id,offset:active.received,size:active.size}); progress(); return;
+        }
         if (!validOffer(m) || active || incoming) { control({ type: 'decline', id: m.id }); return; }
         incoming = { id: m.id, name: m.name, size: m.size };
         notify('incoming', { ...incoming, canMemory: canReceiveInMemory(m.size) });
@@ -117,8 +127,11 @@ export function createTransferManager(emit = () => {}) {
       }
       const a = active;
       if (!a || m.id !== a.id) return;
-      if (m.type === 'accept' && a.role === 'sender' && a.status === 'awaiting') {
-        a.status = 'sending'; a.startedAt = nowMs(); notify('accepted', { id: a.id }); pump();
+      if (m.type === 'accept' && a.role === 'sender' && (a.status === 'awaiting' || a.status === 'resuming')) {
+        const offset = m.offset ?? 0;
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset > a.size || (offset % BLOCK_SIZE !== 0 && offset !== a.size)) { cancel('Invalid resume offset'); return; }
+        a.offset = offset; a.awaitingAck = false;
+        a.status = 'sending'; a.startedAt = nowMs(); notify('accepted', { id: a.id, offset }); progress(); pump();
       } else if (m.type === 'decline' || m.type === 'cancel') {
         if (a.role === 'receiver' && a.writer) await a.writer.abort().catch(() => {});
         notify('cancelled', { id: a.id, message: m.type === 'decline' ? 'Recipient declined' : 'Transfer cancelled' });
@@ -193,16 +206,28 @@ export function createTransferManager(emit = () => {}) {
   }
   return {
     attach(ch) {
+      channelGeneration++;
       channel = ch;
       receivingChain = Promise.resolve();
+      const generation = channelGeneration;
+      const reoffer = () => {
+        if (active?.role === 'sender' && (active.status === 'interrupted' || active.status === 'resuming' || active.status === 'sending' || active.status === 'verifying')) {
+          clearAckTimer(); active.awaitingAck = false; active.status = 'resuming';
+          control({type:'file-offer',id:active.id,name:active.name,size:active.size});
+          notify('resuming', {id:active.id,offset:active.offset});
+        }
+        notify('connected'); offerNext();
+      };
       ch.binaryType = 'arraybuffer';
-      ch.onmessage = ev => { receivingChain = receivingChain.then(() => consume(ev.data)).catch(e => notify('error', { message: e.message })); };
-      ch.onopen = () => { notify('connected'); offerNext(); };
+      ch.onmessage = ev => { if (generation !== channelGeneration) return; receivingChain = receivingChain.then(() => consume(ev.data)).catch(e => notify('error', { message: e.message })); };
+      ch.onopen = () => { if(generation === channelGeneration) reoffer(); };
       ch.onclose = () => {
-        if (active) notify('interrupted', { id: active.id, message: 'Peer disconnected. Keep the room open and retry.' });
+        if(generation !== channelGeneration) return;
+        clearAckTimer();
+        if (active) { active.status='interrupted'; active.awaitingAck=false; active.block=null; notify('interrupted', { id: active.id, message: 'Peer disconnected. Reconnect to resume from the last verified block.' }); }
         notify('disconnected');
       };
-      if (ch.readyState === 'open') { notify('connected'); offerNext(); }
+      if (ch.readyState === 'open') reoffer();
     },
     enqueue(files) {
       const accepted = Array.from(files).filter(f => safeFileName(f.name) && f.size <= MAX_FILE_SIZE);
@@ -220,7 +245,7 @@ export function createTransferManager(emit = () => {}) {
       active = { ...incoming, role: 'receiver', writer, chunks: writer ? null : [], received: 0,
         block: null, status: 'receiving', startedAt: nowMs() };
       incoming = null;
-      control({ type: 'accept', id: active.id });
+      control({ type: 'accept', id: active.id, offset:0 });
       progress();
     },
     decline() { if (incoming) { control({ type: 'decline', id: incoming.id }); incoming = null; notify('declined'); } },
@@ -233,9 +258,15 @@ export function createTransferManager(emit = () => {}) {
       paused = false; active.status = 'sending'; progress(); pump();
     },
     cancel,
+    suspend() {
+      channelGeneration++;
+      clearAckTimer();
+      if (active) { active.status='interrupted'; active.awaitingAck=false; active.block=null; notify('interrupted', { id: active.id, message:'Connection interrupted; waiting to resume.' }); }
+      channel=null; pumping=false;
+    },
     disconnect() {
       if (active?.writer) active.writer.abort().catch(() => {});
-      clearAckTimer(); channel = null; active = null; queue = []; incoming = null; paused = false; pumping = false;
+      channelGeneration++; clearAckTimer(); channel = null; active = null; queue = []; incoming = null; paused = false; pumping = false;
     },
     getState() { return { active: active && { id: active.id, name: active.name, status: active.status }, waiting: !!incoming, queued: queue.length }; }
   };
