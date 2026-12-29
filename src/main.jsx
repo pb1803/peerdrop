@@ -32,6 +32,7 @@ function App() {
   const [activity, setActivity] = useState(null);
   const [queue, setQueue] = useState([]);
   const [diagnostics, setDiagnostics] = useState(null);
+  const [verificationCode, setVerificationCode] = useState(null);
   const [view, setView] = useState('transfer');
   const [showQR, setShowQR] = useState(true);
   const [hoverDrop, setHoverDrop] = useState(false);
@@ -62,6 +63,7 @@ function App() {
     }
     if (result.kind === 'error' || result.kind === 'interrupted') notify(result.message || 'Transfer interrupted');
     if (result.kind === 'resuming') setActivity(old => old ? {...old,status:'resuming'} : old);
+    if (result.kind === 'pairing-code') setVerificationCode(result.code);
     if (result.kind === 'resumed') { setActivity(old => old ? {...old,status:'receiving'} : old); notify('Resuming from last verified block'); }
     if (result.kind === 'connected') { setPeer('connected'); notify('Peer connected. Ready to transfer.'); }
     if (result.kind === 'disconnected') setPeer('disconnected');
@@ -74,7 +76,7 @@ function App() {
     try { dataChannel.current?.close(); rtc.current?.close(); } catch {}
     dataChannel.current = null; rtc.current = null; pendingIce.current = [];
     if(!preserveTransfer) { setIncoming(null); setActivity(null); setQueue([]); }
-    setPeer('waiting'); setDiagnostics(null);
+    setPeer('waiting'); setDiagnostics(null); setVerificationCode(null);
   };
   const attachChannel = channel => {
     dataChannel.current = channel;
@@ -286,6 +288,7 @@ function App() {
             <section className="pane v2-device-card"><span className="pane-label">DEVICES</span>
               <div className="v2-device-row"><span><Monitor size={18}/></span><div><strong>{prefs.name || 'My device'}</strong><small>This device</small></div><CheckCircle2 className="green-icon" size={18}/></div>
               <div className="v2-device-row"><span><Smartphone size={18}/></span><div><strong>Remote device</strong><small>{peerLabel}</small></div><span className={peer === 'connected' ? 'v2-live-dot' : 'v2-wait-dot'}/></div>
+              {verificationCode && <div className="v2-pair-code"><small>VERIFY THE OTHER DEVICE</small><strong>{verificationCode}</strong><p>Compare this code on both devices using a separate trusted channel before sending confidential files.</p></div>}
             </section>
             <section className="pane v2-nav-card">
               <button className={view === 'transfer' ? 'selected' : ''} onClick={() => setView('transfer')}><UploadCloud size={17}/> Transfer files</button>

@@ -5,7 +5,7 @@
 - Negotiate verified receiver byte offset on a newly established data channel.
 - Guard asynchronous sender work against stale channel generations.
 - Add browser end-to-end tests using Chromium / real WebRTC DataChannels.
-- Document the distinct limitations of transient recovery and browser reload.
+- Display an out-of-band comparison code derived from fresh peer nonce exchange; users must compare it independently.\n- Document the distinct limitations of transient recovery and browser reload.
 - Add updated browser testing and operational release checklists.
 
 ## 2.1.0 — December 29, 2026

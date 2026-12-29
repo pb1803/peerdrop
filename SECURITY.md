@@ -8,7 +8,7 @@ only relays SDP/ICE messages and maintains ephemeral room membership.
 The optional TURN relay carries encrypted WebRTC traffic but can observe metadata.
 
 SHA-256 per block detects accidental content corruption, not malicious peers.
-Room codes are bearer credentials, not cryptographic identity authentication.
+Room codes are bearer credentials, not cryptographic identity authentication.\nThe optional pairing verification code is a short hash of both devices' random nonces, exchanged on the WebRTC DataChannel. It is only useful when the users compare the displayed codes using a different trusted communication channel. The UI does not enforce confirmation and this is not a formally audited authentication protocol.
 An attacker with a room link can join an available room. Users should verify
 the intended recipient out of band for confidential files.
 

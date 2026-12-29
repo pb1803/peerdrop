@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { iceConfiguration, safeCode } from '../server/index.js';
-import { BLOCK_SIZE, FRAME_SIZE, MEMORY_LIMIT, MAX_FILE_SIZE, bytes, validOffer, validBlock, safeFileName, hashBuffer } from '../src/transfer-v2.js';
+import { BLOCK_SIZE, FRAME_SIZE, MEMORY_LIMIT, MAX_FILE_SIZE, bytes, validOffer, validBlock, safeFileName, hashBuffer, pairingCode } from '../src/transfer-v2.js';
 
 test('two-gigabyte ceiling and memory fallback are explicit', () => {
  assert.equal(MAX_FILE_SIZE, 2*1024**3);
@@ -44,3 +44,11 @@ test('short-lived TURN credentials use HMAC REST convention',()=>{
  assert.equal(iceConfiguration(1700000000000,{}).turnConfigured,false);
 });
 test('room codes validate alphabet',()=>{assert.equal(safeCode('ABC234'),true);assert.equal(safeCode('I0O1AB'),false);});
+
+test('pairing verification code is symmetric and rejects invalid nonces',async()=>{
+ const a='a'.repeat(32),b='b'.repeat(32);
+ const one=await pairingCode(a,b);
+ assert.equal(one,await pairingCode(b,a));
+ assert.match(one,/^[A-F0-9]{4}-[A-F0-9]{4}$/);
+ await assert.rejects(()=>pairingCode('bad',b),/Invalid pairing nonce/);
+});

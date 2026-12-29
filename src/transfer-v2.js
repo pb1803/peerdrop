@@ -24,12 +24,18 @@ export const validBlock = m => m?.type === 'block' && Number.isSafeInteger(m.ind
   Number.isSafeInteger(m.length) && m.length > 0 && m.length <= BLOCK_SIZE && /^[a-f0-9]{64}$/.test(m.hash);
 export const canReceiveInMemory = size => size <= MEMORY_LIMIT;
 export const nowMs = () => performance.now();
+export async function pairingCode(first, second) {
+  if (!/^[a-f0-9]{32}$/.test(first) || !/^[a-f0-9]{32}$/.test(second)) throw Error('Invalid pairing nonce');
+  const digest = await hashBuffer(new TextEncoder().encode([first,second].sort().join(':')));
+  return digest.slice(0,4).toUpperCase() + '-' + digest.slice(4,8).toUpperCase();
+}
 
 export function createTransferManager(emit = () => {}) {
   let channel = null, active = null, queue = [], incoming = null, receivingChain = Promise.resolve(), pumping = false, sentAt = 0;
   let paused = false;
   let ackTimer = null;
   let channelGeneration = 0;
+  let localPairingNonce = null, sawPairingNonce = false;
   const connected = () => channel?.readyState === 'open';
   const clearAckTimer = () => { if (ackTimer) clearTimeout(ackTimer); ackTimer = null; };
   const notify = (kind, extra = {}) => emit({ kind, ...extra });
@@ -113,6 +119,16 @@ export function createTransferManager(emit = () => {}) {
     if (typeof raw === 'string') {
       try { m = JSON.parse(raw); } catch { return; }
       if (!m || m.v !== 2 || typeof m.type !== 'string') return;
+      if (m.type === 'pairing-hello') {
+        if (typeof m.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(m.nonce) || !localPairingNonce) return;
+        if (!sawPairingNonce) {
+          sawPairingNonce = true;
+          // Retransmit once to support channels that open before the other peer attaches listeners.
+          control({type:'pairing-hello',nonce:localPairingNonce});
+        }
+        notify('pairing-code',{code:await pairingCode(localPairingNonce,m.nonce)});
+        return;
+      }
       if (m.type === 'file-offer') {
         // A reconnecting sender repeats the same offer. Receiver only resumes the original ID and metadata.
         if (validOffer(m) && active?.role === 'receiver' && active.id === m.id && active.name === m.name && active.size === m.size && active.status === 'interrupted') {
@@ -208,9 +224,12 @@ export function createTransferManager(emit = () => {}) {
     attach(ch) {
       channelGeneration++;
       channel = ch;
+      localPairingNonce = Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+      sawPairingNonce = false;
       receivingChain = Promise.resolve();
       const generation = channelGeneration;
       const reoffer = () => {
+        control({type:'pairing-hello',nonce:localPairingNonce});
         if (active?.role === 'sender' && (active.status === 'interrupted' || active.status === 'resuming' || active.status === 'sending' || active.status === 'verifying')) {
           clearAckTimer(); active.awaitingAck = false; active.status = 'resuming';
           control({type:'file-offer',id:active.id,name:active.name,size:active.size});
@@ -262,11 +281,11 @@ export function createTransferManager(emit = () => {}) {
       channelGeneration++;
       clearAckTimer();
       if (active) { active.status='interrupted'; active.awaitingAck=false; active.block=null; notify('interrupted', { id: active.id, message:'Connection interrupted; waiting to resume.' }); }
-      channel=null; pumping=false;
+      channel=null; pumping=false; localPairingNonce=null; sawPairingNonce=false;
     },
     disconnect() {
       if (active?.writer) active.writer.abort().catch(() => {});
-      channelGeneration++; clearAckTimer(); channel = null; active = null; queue = []; incoming = null; paused = false; pumping = false;
+      channelGeneration++; clearAckTimer(); channel = null; localPairingNonce=null; sawPairingNonce=false; active = null; queue = []; incoming = null; paused = false; pumping = false;
     },
     getState() { return { active: active && { id: active.id, name: active.name, status: active.status }, waiting: !!incoming, queued: queue.length }; }
   };

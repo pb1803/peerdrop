@@ -12,7 +12,7 @@ The Node.js WebSocket signaling server does not receive file bytes.
 - Send multiple files sequentially with acceptance required by recipient
 - Transfer using bounded 256 KiB SHA-256 verified blocks and 16 KiB WebRTC frames
 - Receive files in memory up to 100 MiB; larger files require browser support for streamed saving
-- Pause and resume a connected transfer, cancel transfers, inspect Network X-Ray stats
+- Pause and resume a connected transfer, cancel transfers, inspect Network X-Ray stats\n- Compare the short peer verification code on both devices over a separate trusted channel before confidential transfers
 - Reconnect and resume from last verified block **if both tabs remain open**
 - View local transfer history and switch light/dark theme
 - Install the PWA shell (requires internet/signaling for actual transfers)
