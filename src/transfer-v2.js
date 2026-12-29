@@ -180,6 +180,17 @@ export function createTransferManager(emit = () => {}) {
       } catch (e) { cancel('Could not write received file: ' + e.message); }
     }
   }
+  function cancel(reason = 'Transfer cancelled') {
+    const a = active;
+    if (a) {
+      control({ type: 'cancel', id: a.id });
+      if (a.writer) Promise.resolve(a.writer.abort()).catch(() => {});
+      notify('cancelled', { id: a.id, message: reason });
+      clearActive(); offerNext();
+    } else if (incoming) {
+      control({ type: 'decline', id: incoming.id }); incoming = null; notify('declined');
+    }
+  }
   return {
     attach(ch) {
       channel = ch;
@@ -221,14 +232,7 @@ export function createTransferManager(emit = () => {}) {
       if (!active || active.role !== 'sender' || !paused) return;
       paused = false; active.status = 'sending'; progress(); pump();
     },
-    cancel(reason = 'Transfer cancelled') {
-      const a = active;
-      if (a) {
-        control({ type: 'cancel', id: a.id });
-        if (a.writer) a.writer.abort().catch(() => {});
-        notify('cancelled', { id: a.id, message: reason }); clearActive(); offerNext();
-      } else if (incoming) { control({ type: 'decline', id: incoming.id }); incoming = null; notify('declined'); }
-    },
+    cancel,
     disconnect() {
       if (active?.writer) active.writer.abort().catch(() => {});
       clearAckTimer(); channel = null; active = null; queue = []; incoming = null; paused = false; pumping = false;
