@@ -11,6 +11,8 @@ import {
 import { bytes, createTransferManager, MAX_FILE_SIZE, MEMORY_LIMIT } from './transfer-v2.js';
 import './styles.css';
 import './v2.css';
+import HowItWorks from './HowItWorks.jsx';
+import { packageFolder } from './folder-pack.js';
 
 const STORAGE_KEY = 'peerdrop:prefs-v2';
 const HISTORY_KEY = 'peerdrop:history-v2';
@@ -34,6 +36,9 @@ function App() {
   const [diagnostics, setDiagnostics] = useState(null);
   const [verificationCode, setVerificationCode] = useState(null);
   const [view, setView] = useState('transfer');
+  const [showArchitecture,setShowArchitecture] = useState(()=>location.pathname === '/how-it-works');
+  const [folderBusy,setFolderBusy] = useState(false);
+  const [windowMode,setWindowMode] = useState('adaptive');
   const [showQR, setShowQR] = useState(true);
   const [hoverDrop, setHoverDrop] = useState(false);
   const [busySaving, setBusySaving] = useState(false);
@@ -70,6 +75,10 @@ function App() {
   };
   const trackRef = useRef(track); trackRef.current = track;
   if (!transfer.current) transfer.current = createTransferManager(evt => trackRef.current(evt));
+  useEffect(()=>{transfer.current.setWindowMode(windowMode)},[windowMode]);
+  useEffect(()=>{const back=()=>setShowArchitecture(location.pathname === '/how-it-works');window.addEventListener('popstate',back);return()=>window.removeEventListener('popstate',back)},[]);
+  const openArchitecture=()=>{history.pushState(null,'','/how-it-works');setShowArchitecture(true)};
+  const closeArchitecture=()=>{history.pushState(null,'',room?'/?room='+room:'/');setShowArchitecture(false)};
   const signal = body => { if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(body)); };
   const clearPeer = (preserveTransfer = false) => {
     if(preserveTransfer) transfer.current.suspend(); else transfer.current.disconnect();
@@ -215,6 +224,14 @@ function App() {
     if (result.rejected) notify(result.rejected + ' files not queued (file limit, invalid name, or queue full).');
     else notify(result.added + ' file(s) added to transfer queue');
   };
+  const addFolder = async list => {
+    setFolderBusy(true);
+    try {
+      const zip = await packageFolder(Array.from(list||[]));
+      addFiles([zip]);
+      notify('Folder packaged with its directory structure as a ZIP archive.');
+    } catch(e){notify(e.message)} finally{setFolderBusy(false)}
+  };
   const accept = async () => {
     if (!incoming) return;
     setBusySaving(true);
@@ -248,15 +265,17 @@ function App() {
         <span className="statusdot"/> {server === 'online' ? 'Signaling online' : 'Connecting…'}
       </span><button className="icon-button" title="Toggle theme" onClick={() => setPref('theme', prefs.theme === 'light' ? 'dark' : 'light')}>
         {prefs.theme === 'light' ? <Moon size={18}/> : <Sun size={18}/>}</button>
+        <button type="button" className="how-header-link" onClick={openArchitecture}>How it works <ArrowRight size={14}/></button>
         <a className="github-link" href="https://github.com/pb1803/peerdrop" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
     </header>
-    <main className="shell v2-main">
-      {!room ? <div className="v2-landing">
+    <main className={showArchitecture?'v2-main':'shell v2-main'}>
+      {showArchitecture ? <HowItWorks onBack={closeArchitecture}/> : !room ? <div className="v2-landing">
         <section className="v2-hero">
           <span className="v2-kicker"><span/> SIMPLE. DIRECT. PRIVATE.</span>
           <h1>Your files.<br/><em>Your connection.</em></h1>
           <p>Share photos, documents and large files directly between devices. No accounts, no cloud uploads, and no unnecessary steps.</p>
           <div className="v2-hero-tags"><span><ShieldCheck size={17}/> Encrypted WebRTC</span><span><Globe2 size={17}/> Across networks*</span><span><Files size={17}/> Multi-file queue</span></div>
+          <button className="how-hero-link" onClick={openArchitecture}><Network size={17}/> Explore the architecture <ArrowRight size={17}/></button>
           <div className="v2-proof"><div className="v2-proof-icon"><LockKeyhole size={21}/></div><div><strong>Built for privacy</strong><small>Your files never pass through our signaling server. Some networks require an encrypted TURN relay.</small></div></div>
         </section>
         <section className="connect-card v2-connect">
@@ -323,6 +342,7 @@ function App() {
                 <p>Queue multiple files and send them one by one</p>
                 <small>Up to 2 GB per file. Above 100 MB requires Save File support on receiver.</small>
               </div>
+              <div className="folder-actions"><label className="subtle-button folder-pick"><FolderOpen size={17}/>{folderBusy?'Packaging folder…':'Share a folder as ZIP'}<input type="file" webkitdirectory="" directory="" multiple disabled={folderBusy} onChange={e=>{addFolder(e.target.files);e.target.value=''}}/></label><small>Preserves nested paths inside the archive. Folder ZIPs limited to 50 MiB of input.</small></div>
               <div className="v2-queue-title"><strong>Up next</strong><span>{queue.length} queued</span></div>
               {queue.length ? queue.map((item, index) => <div className="v2-queue-item" key={index}><Files size={18}/><span>{item.name}</span><small>{bytes(item.size)}</small></div>) :
                 <div className="v2-empty-queue">No files in queue. Add a file to get started.</div>}
@@ -330,6 +350,7 @@ function App() {
             </>}
             {view === 'network' && <>
               <div className="v2-content-title"><div><span className="pane-label">NETWORK DIAGNOSTICS</span><h2>Network X-Ray</h2><p>Real ICE connection statistics from your browser.</p></div><Activity size={25}/></div>
+              <div className="how-benchmark"><div><strong>Transfer scheduling mode</strong><small>Compare stop-and-wait against adaptive pipelining on the same devices and file.</small></div><select aria-label="Transfer scheduling mode" value={windowMode} onChange={e=>setWindowMode(e.target.value)}><option value="adaptive">Adaptive window (1–8 blocks)</option><option value="stop-and-wait">Stop-and-wait (1 block)</option></select><div className="how-current-stats"><span>Current window <b>{activity?.window??'—'}</b></span><span>In flight <b>{activity?.inflight??'—'}</b></span><span>Verified rate <b>{activity?.speed?bytes(activity.speed)+'/s':'—'}</b></span></div></div>
               <div className="v2-metrics">
                 <div><small>Connection path</small><strong>{diagnostics?.route || 'Not connected'}</strong></div>
                 <div><small>Transport</small><strong>{diagnostics?.protocol || '—'}</strong></div>

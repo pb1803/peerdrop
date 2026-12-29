@@ -1,3 +1,4 @@
+import { nextWindow, validateAck, MIN_WINDOW, MAX_WINDOW } from './window-scheduler.js';
 // PeerDrop protocol v2. Bounded 256 KiB blocks, verified before acknowledgement.
 // Binary frames are limited to 16 KiB for WebRTC interoperability.
 export const BLOCK_SIZE = 256 * 1024;
@@ -30,7 +31,9 @@ export async function pairingCode(first, second) {
   return digest.slice(0,4).toUpperCase() + '-' + digest.slice(4,8).toUpperCase();
 }
 
-export function createTransferManager(emit = () => {}) {
+export function createTransferManager(emit = () => {}, options = {}) {
+  let windowMode = options.windowMode === 'stop-and-wait' ? 'stop-and-wait' : 'adaptive';
+  let observedRttMs = 100;
   let channel = null, active = null, queue = [], incoming = null, receivingChain = Promise.resolve(), pumping = false, sentAt = 0;
   let paused = false;
   let ackTimer = null;
@@ -50,7 +53,10 @@ export function createTransferManager(emit = () => {}) {
     const elapsed = Math.max(.1, (nowMs() - (active.startedAt || nowMs())) / 1000);
     notify('progress', { id: active.id, name: active.name, role: active.role,
       size: active.size, offset, percent: active.size ? Math.round(100 * offset / active.size) : 100,
-      speed: Math.round(offset / elapsed), paused, status: active.status });
+      speed: Math.round(offset / elapsed), paused, status: active.status,
+      window: active.role === 'sender' ? active.window : undefined,
+      inflight: active.role === 'sender' ? active.inflight?.size : undefined,
+      scheduling: windowMode });
   };
   const clearActive = () => { clearAckTimer(); active = null; incoming = null; paused = false; pumping = false; };
   const offerNext = () => {
@@ -58,7 +64,8 @@ export function createTransferManager(emit = () => {}) {
     const file = queue.shift();
     notify('queue', { entries: queue.map(f => ({ name:f.name, size:f.size })) });
     active = { role: 'sender', file, id: crypto.randomUUID(), name: file.name, size: file.size,
-      offset: 0, status: 'awaiting', startedAt: nowMs(), awaitingAck: false };
+      offset: 0, nextOffset:0, inflight:new Map(), window:windowMode === 'stop-and-wait'?1:2,
+      status: 'awaiting', startedAt: nowMs(), awaitingAck: false };
     if (!control({ type: 'file-offer', id: active.id, name: file.name, size: file.size })) return;
     notify('offer-sent', { id: active.id, name: file.name, size: file.size, remaining: queue.length });
     progress();
@@ -76,42 +83,53 @@ export function createTransferManager(emit = () => {}) {
     if (channel?.readyState !== 'open') throw Error('Peer connection lost');
   }
   async function pump() {
-    if (pumping || paused || !active || active.role !== 'sender' || active.awaitingAck ||
-        active.status !== 'sending' || channel?.readyState !== 'open') return;
+    if (pumping || paused || !active || active.role !== 'sender' ||
+        active.status !== 'sending' || !connected()) return;
     pumping = true;
-    const a = active;
-    const generation = channelGeneration;
+    const a=active, generation=channelGeneration;
     try {
-      if (a.offset === a.size) {
-        control({ type: 'done', id: a.id, size: a.size });
-        a.status = 'verifying'; progress(); return;
+      while (active===a && generation===channelGeneration && !paused && connected() &&
+             a.status==='sending' && a.inflight.size < a.window && a.nextOffset < a.size) {
+        const index=a.nextOffset;
+        const segment=await a.file.slice(index,Math.min(index+BLOCK_SIZE,a.size)).arrayBuffer();
+        if(active!==a || paused || generation!==channelGeneration) return;
+        const hash=await hashBuffer(segment);
+        if(active!==a || paused || generation!==channelGeneration) return;
+        const data=new Uint8Array(segment);
+        if(!control({type:'block',id:a.id,index,length:data.length,hash})) throw Error('Connection closed');
+        a.inflight.set(index,{sentAt:nowMs(),length:data.length});
+        a.nextOffset+=data.length;
+        for(let i=0;i<data.length;i+=FRAME_SIZE){
+          if(active!==a || generation!==channelGeneration) return;
+          await waitForBackpressure();
+          if(active!==a || generation!==channelGeneration) return;
+          channel.send(data.subarray(i,Math.min(i+FRAME_SIZE,data.length)));
+        }
+        sentAt=nowMs();
+        progress();
       }
-      const segment = await a.file.slice(a.offset, Math.min(a.offset + BLOCK_SIZE, a.size)).arrayBuffer();
-      if (active !== a || paused || generation !== channelGeneration) return;
-      const hash = await hashBuffer(segment);
-      if (active !== a || paused || generation !== channelGeneration) return;
-      const data = new Uint8Array(segment);
-      a.awaitingAck = true;
-      if (!control({ type: 'block', id: a.id, index: a.offset, length: data.length, hash })) {
-        throw Error('Connection closed');
+      if(active===a && generation===channelGeneration && a.nextOffset===a.size &&
+         a.inflight.size===0 && a.status==='sending') {
+        control({type:'done',id:a.id,size:a.size});
+        a.status='verifying';progress();
       }
-      for (let offset = 0; offset < data.length; offset += FRAME_SIZE) {
-        if (active !== a || generation !== channelGeneration) return;
-        await waitForBackpressure();
-        if (active !== a || generation !== channelGeneration) return;
-        channel.send(data.subarray(offset, Math.min(offset + FRAME_SIZE, data.length)));
+      if(active===a && a.inflight.size>0 && generation===channelGeneration){
+        clearAckTimer();
+        ackTimer=setTimeout(()=>{
+          if(active===a && generation===channelGeneration && a.inflight.size>0) {
+            a.status='interrupted';notify('interrupted',{id:a.id,message:'Verified block acknowledgement timed out; reconnect the peer to retry.'});
+          }
+        },45000);
       }
-      if (generation !== channelGeneration) return;
-      sentAt = nowMs();
-      clearAckTimer();
-      ackTimer = setTimeout(() => {
-        if (active === a && generation === channelGeneration && a.awaitingAck) cancel('Receiver did not acknowledge the block within 45 seconds');
-      }, 45000);
-    } catch (error) {
-      if (active === a && generation === channelGeneration) { clearAckTimer(); a.status = 'interrupted'; a.awaitingAck = false; notify('interrupted', { message: error.message, id: a.id }); }
+    } catch(e){
+      if(active===a && generation===channelGeneration){
+        clearAckTimer();a.status='interrupted';
+        notify('interrupted',{id:a.id,message:e.message});
+      }
     } finally {
-      pumping = false;
-      if (active === a && generation === channelGeneration && !paused && !a.awaitingAck && a.status === 'sending') queueMicrotask(() => pump());
+      pumping=false;
+      if(active===a && generation===channelGeneration && !paused && a.status==='sending' &&
+         a.inflight.size<a.window && (a.nextOffset<a.size || a.inflight.size===0)) queueMicrotask(()=>pump());
     }
   }
   async function consume(raw) {
@@ -146,7 +164,7 @@ export function createTransferManager(emit = () => {}) {
       if (m.type === 'accept' && a.role === 'sender' && (a.status === 'awaiting' || a.status === 'resuming')) {
         const offset = m.offset ?? 0;
         if (!Number.isSafeInteger(offset) || offset < 0 || offset > a.size || (offset % BLOCK_SIZE !== 0 && offset !== a.size)) { cancel('Invalid resume offset'); return; }
-        a.offset = offset; a.awaitingAck = false;
+        a.offset = offset; a.nextOffset=offset; a.inflight.clear(); a.awaitingAck = false;
         a.status = 'sending'; a.startedAt = nowMs(); notify('accepted', { id: a.id, offset }); progress(); pump();
       } else if (m.type === 'decline' || m.type === 'cancel') {
         if (a.role === 'receiver' && a.writer) await a.writer.abort().catch(() => {});
@@ -156,13 +174,19 @@ export function createTransferManager(emit = () => {}) {
         a.status = 'paused'; notify('peer-paused', { id: a.id }); progress();
       } else if (m.type === 'resume' && a.role === 'receiver') {
         a.status = 'receiving'; notify('peer-resumed', { id: a.id }); progress();
-      } else if (m.type === 'ack' && a.role === 'sender' && a.awaitingAck &&
-                 Number.isSafeInteger(m.offset) && m.offset > a.offset &&
-                 m.offset <= Math.min(a.offset + BLOCK_SIZE, a.size)) {
-        // Acknowledgements may only advance by one complete block.
-        if (m.offset !== Math.min(a.offset + BLOCK_SIZE, a.size)) return;
-        clearAckTimer(); a.offset = m.offset; a.awaitingAck = false; progress();
-        if (!paused) pump();
+      } else if(m.type==='ack' && a.role==='sender') {
+        if(!validateAck(m.offset,a.offset,a.size,BLOCK_SIZE) || m.offset>a.nextOffset) return;
+        // WebRTC delivers ordered messages. Only acknowledge the next fully written block.
+        const block=a.inflight.get(a.offset);
+        if(!block || m.offset!==a.offset+block.length) return;
+        const latency=nowMs()-block.sentAt;
+        observedRttMs=0.8*observedRttMs+0.2*latency;
+        a.inflight.delete(a.offset);a.offset=m.offset;clearAckTimer();
+        if(windowMode==='adaptive') a.window=nextWindow({
+          window:a.window,rttMs:observedRttMs,ackLatencyMs:latency,bufferedBytes:channel?.bufferedAmount||0
+        });
+        progress();
+        if(!paused) pump();
       } else if (m.type === 'block' && a.role === 'receiver') {
         if (!validBlock(m) || a.block || m.index !== a.received ||
             m.length > a.size - a.received) { cancel('Invalid block metadata'); return; }
@@ -231,7 +255,7 @@ export function createTransferManager(emit = () => {}) {
       const reoffer = () => {
         control({type:'pairing-hello',nonce:localPairingNonce});
         if (active?.role === 'sender' && (active.status === 'interrupted' || active.status === 'resuming' || active.status === 'sending' || active.status === 'verifying')) {
-          clearAckTimer(); active.awaitingAck = false; active.status = 'resuming';
+          clearAckTimer(); active.awaitingAck = false; active.inflight?.clear(); active.nextOffset=active.offset; active.status = 'resuming';
           control({type:'file-offer',id:active.id,name:active.name,size:active.size});
           notify('resuming', {id:active.id,offset:active.offset});
         }
@@ -243,7 +267,7 @@ export function createTransferManager(emit = () => {}) {
       ch.onclose = () => {
         if(generation !== channelGeneration) return;
         clearAckTimer();
-        if (active) { active.status='interrupted'; active.awaitingAck=false; active.block=null; notify('interrupted', { id: active.id, message: 'Peer disconnected. Reconnect to resume from the last verified block.' }); }
+        if (active) { active.status='interrupted'; active.awaitingAck=false; active.inflight?.clear(); if(active.role==='sender') active.nextOffset=active.offset; active.block=null; notify('interrupted', { id: active.id, message: 'Peer disconnected. Reconnect to resume from the last verified block.' }); }
         notify('disconnected');
       };
       if (ch.readyState === 'open') reoffer();
@@ -277,16 +301,20 @@ export function createTransferManager(emit = () => {}) {
       paused = false; active.status = 'sending'; progress(); pump();
     },
     cancel,
+    setWindowMode(mode) {
+      windowMode=mode==='stop-and-wait'?'stop-and-wait':'adaptive';
+      if(active?.role==='sender') {active.window=windowMode==='stop-and-wait'?1:Math.max(2,active.window);progress();pump();}
+    },
     suspend() {
       channelGeneration++;
       clearAckTimer();
-      if (active) { active.status='interrupted'; active.awaitingAck=false; active.block=null; notify('interrupted', { id: active.id, message:'Connection interrupted; waiting to resume.' }); }
+      if (active) { active.status='interrupted'; active.awaitingAck=false; active.inflight?.clear(); if(active.role==='sender') active.nextOffset=active.offset; active.block=null; notify('interrupted', { id: active.id, message:'Connection interrupted; waiting to resume.' }); }
       channel=null; pumping=false; localPairingNonce=null; sawPairingNonce=false;
     },
     disconnect() {
       if (active?.writer) active.writer.abort().catch(() => {});
       channelGeneration++; clearAckTimer(); channel = null; localPairingNonce=null; sawPairingNonce=false; active = null; queue = []; incoming = null; paused = false; pumping = false;
     },
-    getState() { return { active: active && { id: active.id, name: active.name, status: active.status }, waiting: !!incoming, queued: queue.length }; }
+    getState() { return { active: active && { id: active.id, name: active.name, status: active.status, window: active.window, offset:active.offset }, waiting: !!incoming, queued: queue.length, mode: windowMode }; }
   };
 }
