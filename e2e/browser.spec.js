@@ -38,7 +38,7 @@ test('transfer small file over real browser WebRTC DataChannel',async({browser})
     await receiver.getByRole('button',{name:'Join room'}).click();
     await expect(sender.locator('.v2-status.connected')).toBeVisible({timeout:25000});
     await expect(receiver.locator('.v2-status.connected')).toBeVisible({timeout:25000});
-    await sender.locator('input[type=file]').setInputFiles({name:'hello.txt',mimeType:'text/plain',buffer:Buffer.from('PeerDrop end-to-end browser transfer test')});
+    await sender.locator('.v2-drop input[type=file]').setInputFiles({name:'hello.txt',mimeType:'text/plain',buffer:Buffer.from('PeerDrop end-to-end browser transfer test')});
     await expect(receiver.getByText('Incoming file')).toBeVisible({timeout:10000});
     const downloadPromise=receiver.waitForEvent('download',{timeout:25000});
     await receiver.getByRole('button',{name:/accept & save/i}).click();
