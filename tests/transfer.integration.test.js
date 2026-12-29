@@ -39,7 +39,7 @@ function waitUntil(predicate, timeoutMs = 8000) {
       if (predicate()) { clearInterval(timer); resolve(); }
       else if (Date.now() - start > timeoutMs) { clearInterval(timer); reject(new Error('Timed out waiting for transfer')); }
     }, 10);
-    timer.unref?.();
+    // Keep the event loop alive while assertions await transfer completion.
   });
 }
 const makeFile = (size, name='test.dat') =>
