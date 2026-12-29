@@ -1,0 +1,18 @@
+{
+  "name": "PeerDrop — Secure P2P File Sharing",
+  "short_name": "PeerDrop",
+  "description": "Secure peer-to-peer file sharing between devices.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f9fd",
+  "theme_color": "#386bfa",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

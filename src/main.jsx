@@ -1,233 +1,356 @@
-import React,{useEffect,useRef,useState} from 'react';
-import {createRoot} from 'react-dom/client';
-import {ArrowRight,ArrowUpRight,Check,CheckCircle2,ChevronRight,Copy,Download,File,FileArchive,FileImage,FileText,FolderOpen,Globe2,HardDrive,Hash,Info,Link2,LockKeyhole,MonitorSmartphone,Plus,RefreshCw,Send,ShieldCheck,Signal,UploadCloud,Users,Wifi,WifiOff,X} from 'lucide-react';
-import {CHUNK_SIZE,MAX_SIZE,readableBytes,sha256,transferSender,validOffer} from './transfer.js';
+import React, { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  Activity, ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown,
+  CircleHelp, Clipboard, Copy, Download, FileArchive, FileImage, FileText,
+  Files, FolderOpen, Gauge, Globe2, HardDrive, Info, Link2, LockKeyhole,
+  Menu, Monitor, Moon, Pause, Play, Plus, RefreshCw, Send, Settings2,
+  ShieldCheck, Smartphone, Sun, UploadCloud, Wifi, WifiOff, X
+} from 'lucide-react';
+import { bytes, createTransferManager, MAX_FILE_SIZE, MEMORY_LIMIT } from './transfer-v2.js';
 import './styles.css';
+import './v2.css';
 
-const rtcConfig={iceServers:[{urls:'stun:stun.l.google.com:19302'},...(import.meta.env.VITE_TURN_URL?[{urls:import.meta.env.VITE_TURN_URL,username:import.meta.env.VITE_TURN_USERNAME||'',credential:import.meta.env.VITE_TURN_CREDENTIAL||''}]:[])]};
-const wsAddress=()=>((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
-const formatName=s=>s.length>34?s.slice(0,31)+'…':s;
-const fileIcon=name=>/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(name)?FileImage:/\.(zip|rar|7z|tar|gz)$/i.test(name)?FileArchive:/\.(pdf|txt|docx|md|csv)$/i.test(name)?FileText:File;
-
-function App(){
- const [screen,setScreen]=useState('home');
- const [code,setCode]=useState('');
- const [joinCode,setJoinCode]=useState(new URLSearchParams(location.search).get('room')?.toUpperCase()||'');
- const [socketStatus,setSocketStatus]=useState('connecting');
- const [peerStatus,setPeerStatus]=useState('idle');
- const [error,setError]=useState('');
- const [toast,setToast]=useState('');
- const [picked,setPicked]=useState(null);
- const [offer,setOffer]=useState(null);
- const [transfer,setTransfer]=useState(null);
- const [drag,setDrag]=useState(false);
- const socket=useRef(null),pc=useRef(null),channel=useRef(null),pendingIce=useRef([]),active=useRef(null),fileRef=useRef(null),aborter=useRef(null),roomCode=useRef(''),currentPeer=useRef(false);
- const toastTimer=useRef(null);
- const note=(s)=>{setToast(s);clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(''),3400);};
- const sendSignal=(data)=>{if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify(data));else setError('Signaling disconnected. Refresh to reconnect.');};
- const sendData=(data)=>{if(channel.current?.readyState==='open'){channel.current.send(JSON.stringify(data));return true;}setError('Peer connection is not ready');return false;};
- const resetPeer=()=>{
-   aborter.current?.abort();aborter.current=null;
-   try{channel.current?.close();}catch{}
-   try{pc.current?.close();}catch{}
-   channel.current=null;pc.current=null;pendingIce.current=[];active.current=null;fileRef.current=null;
-   currentPeer.current=false;setPeerStatus('waiting');setPicked(null);setOffer(null);setTransfer(null);
- };
- const leave=()=>{
-   sendSignal({type:'leave'});resetPeer();roomCode.current='';setCode('');setError('');setScreen('home');
-   history.replaceState({},'',location.pathname);
- };
- const setupChannel=(ch)=>{
-   channel.current=ch;ch.binaryType='arraybuffer';ch.bufferedAmountLowThreshold=64*1024;
-   ch.onopen=()=>{setPeerStatus('connected');note('Secure connection established');};
-   ch.onclose=()=>{if(currentPeer.current){setPeerStatus('disconnected');aborter.current?.abort();setError('Peer connection closed.');}};
-   ch.onerror=()=>setError('Peer data channel error');
-   ch.onmessage=async e=>{
-     if(typeof e.data!=='string'){
-       const a=active.current;
-       if(!a||a.kind!=='receiving'||!a.accepted)return;
-       const bytes=e.data instanceof ArrayBuffer?e.data:await e.data.arrayBuffer();
-       a.chunks.push(bytes);a.received+=bytes.byteLength;
-       if(a.received>a.size){setError('Received more data than declared. Transfer stopped.');resetPeer();return;}
-       setTransfer(t=>t?{...t,progress:Math.round(a.received/Math.max(1,a.size)*100)}:t);
-       return;
-     }
-     let m;try{m=JSON.parse(e.data);}catch{return;}
-     if(m.type==='file-offer'){
-       if(!validOffer(m)||active.current){sendData({type:'decline',id:m.id});return;}
-       active.current={kind:'receiving',id:m.id,name:m.name,size:m.size,hash:m.hash,chunks:[],received:0,accepted:false};
-       setOffer({id:m.id,name:m.name,size:m.size});setTransfer(null);note('Incoming file request');
-     }else if(m.type==='accept'){
-       const a=active.current;if(!a||a.kind!=='sending'||a.id!==m.id)return;
-       const controller=new AbortController();aborter.current=controller;
-       setTransfer({kind:'sending',name:a.name,size:a.size,progress:0,status:'sending'});
-       try{
-         await transferSender(ch,a.buffer,p=>setTransfer(t=>t?{...t,progress:Math.round(p*100)}:t),controller.signal);
-         sendData({type:'done',id:a.id});
-         setTransfer(t=>t?{...t,status:'verifying',progress:100}:t);
-       }catch(err){setError(err.message);sendData({type:'cancel',id:a.id});active.current=null;setTransfer(null);}
-     }else if(m.type==='decline'||m.type==='cancel'){
-       const a=active.current;if(a?.id!==m.id)return;
-       aborter.current?.abort();active.current=null;setOffer(null);setTransfer(null);note(m.type==='decline'?'Recipient declined transfer':'Transfer cancelled');
-     }else if(m.type==='done'){
-       const a=active.current;if(!a||a.kind!=='receiving'||a.id!==m.id)return;
-       if(a.received!==a.size){setError('Incomplete file received');sendData({type:'cancel',id:a.id});active.current=null;setTransfer(null);return;}
-       setTransfer(t=>t?{...t,status:'verifying',progress:100}:t);
-       try{
-         const blob=new Blob(a.chunks);const computed=await sha256(await blob.arrayBuffer());
-         if(computed!==a.hash)throw new Error('Integrity check failed: file was modified or corrupted.');
-         const url=URL.createObjectURL(blob);
-         const anchor=document.createElement('a');anchor.href=url;anchor.download=a.name;document.body.appendChild(anchor);anchor.click();anchor.remove();
-         setTimeout(()=>URL.revokeObjectURL(url),60000);
-         sendData({type:'verified',id:a.id});
-         setTransfer({kind:'receiving',name:a.name,size:a.size,progress:100,status:'complete'});
-         note('File verified and downloaded');
-       }catch(err){setError(err.message);sendData({type:'cancel',id:a.id});setTransfer(null);}
-       active.current=null;setOffer(null);
-     }else if(m.type==='verified'){
-       const a=active.current;if(a?.id!==m.id)return;
-       setTransfer(t=>t?{...t,status:'complete',progress:100}:t);active.current=null;fileRef.current=null;setPicked(null);note('File delivered and verified');
-     }
-   };
- };
- const initializePeer=async(initiator)=>{
-   resetPeer();currentPeer.current=true;setPeerStatus('connecting');setError('');
-   const connection=new RTCPeerConnection(rtcConfig);pc.current=connection;
-   connection.onicecandidate=({candidate})=>{if(candidate)sendSignal({type:'ice',data:candidate.toJSON()});};
-   connection.onconnectionstatechange=()=>{
-     if(connection.connectionState==='failed'||connection.connectionState==='closed'){setPeerStatus('disconnected');setError('Peer connection failed. Try a new room or use a TURN relay on restrictive networks.');}
-   };
-   connection.ondatachannel=e=>setupChannel(e.channel);
-   if(initiator){
-     setupChannel(connection.createDataChannel('peerdrop',{ordered:true}));
-     const offer=await connection.createOffer();await connection.setLocalDescription(offer);sendSignal({type:'offer',data:connection.localDescription.toJSON()});
-   }
- };
- const processIce=async()=>{
-   const conn=pc.current;if(!conn?.remoteDescription)return;
-   const items=pendingIce.current.splice(0);
-   for(const candidate of items){try{await conn.addIceCandidate(candidate);}catch(e){console.warn('ICE candidate rejected',e);}}
- };
- const handleSignal=async(m)=>{
-   if(m.type==='created'||m.type==='joined'){
-     roomCode.current=m.code;setCode(m.code);setScreen('room');setPeerStatus('waiting');setError('');
-     history.replaceState({},'',location.pathname+'?room='+encodeURIComponent(m.code));
-   }else if(m.type==='peer-ready')await initializePeer(Boolean(m.initiator));
-   else if(m.type==='offer'){
-     if(!pc.current)await initializePeer(false);
-     await pc.current.setRemoteDescription(m.data);await processIce();
-     const answer=await pc.current.createAnswer();await pc.current.setLocalDescription(answer);
-     sendSignal({type:'answer',data:pc.current.localDescription.toJSON()});
-   }else if(m.type==='answer'){
-     if(pc.current){await pc.current.setRemoteDescription(m.data);await processIce();}
-   }else if(m.type==='ice'){
-     if(pc.current?.remoteDescription){try{await pc.current.addIceCandidate(m.data);}catch(e){console.warn('ICE candidate rejected',e);}}
-     else pendingIce.current.push(m.data);
-   }else if(m.type==='peer-left'){resetPeer();note('Other device left the room');}
-   else if(m.type==='error')setError(m.message);
- };
- const handlerRef=useRef(null);handlerRef.current=handleSignal;
- useEffect(()=>{
-   let mounted=true;let ws;let retry;
-   const connect=()=>{
-     if(!mounted)return;
-     setSocketStatus('connecting');ws=new WebSocket(wsAddress());socket.current=ws;
-     ws.onopen=()=>{if(!mounted)return;setSocketStatus('online');};
-     ws.onclose=()=>{
-       if(!mounted)return;
-       socket.current=null;setSocketStatus('offline');resetPeer();roomCode.current='';setCode('');setScreen('home');
-       setError('Connection to signaling server lost. Reconnecting…');retry=setTimeout(connect,2500);
-     };
-     ws.onerror=()=>{};
-     ws.onmessage=e=>{try{const data=JSON.parse(e.data);Promise.resolve(handlerRef.current?.(data)).catch(err=>setError(err.message));}catch{}};
-   };
-   connect();
-   return()=>{mounted=false;clearTimeout(retry);clearTimeout(toastTimer.current);ws?.close();};
- },[]);
- const createRoom=()=>{if(socketStatus!=='online')return setError('Server not connected');setError('');sendSignal({type:'create'});};
- const joinRoom=()=>{const value=joinCode.trim().toUpperCase();if(!/^[A-HJ-NP-Z2-9]{6}$/.test(value))return setError('Enter a valid 6-character room code');setError('');sendSignal({type:'join',code:value});};
- const choose=(file)=>{
-   if(!file)return;
-   if(file.size>MAX_SIZE)return setError('Maximum file size is 100 MB.');
-   if(active.current)return setError('Finish the current transfer first.');
-   setError('');setPicked(file);setTransfer(null);
- };
- const startSend=async()=>{
-   if(peerStatus!=='connected'||!picked||active.current)return;
-   setError('');setTransfer({kind:'sending',name:picked.name,size:picked.size,progress:0,status:'preparing'});
-   try {
-     const buffer=await picked.arrayBuffer();
-     if(channel.current?.readyState!=='open')throw new Error('Peer disconnected');
-     const hash=await sha256(buffer),id=crypto.randomUUID();
-     active.current={kind:'sending',id,name:picked.name,size:picked.size,buffer};
-     sendData({type:'file-offer',id,name:picked.name,size:picked.size,hash});
-     setTransfer({kind:'sending',name:picked.name,size:picked.size,progress:0,status:'awaiting'});
-   }catch(e){setError(e.message);setTransfer(null);}
- };
- const respond=(accept)=>{
-   const a=active.current;if(!a||a.kind!=='receiving')return;
-   if(!accept){sendData({type:'decline',id:a.id});active.current=null;setOffer(null);return;}
-   a.accepted=true;setOffer(null);
-   setTransfer({kind:'receiving',name:a.name,size:a.size,progress:0,status:'receiving'});
-   sendData({type:'accept',id:a.id});
- };
- const cancel=()=>{const a=active.current;if(!a)return;aborter.current?.abort();sendData({type:'cancel',id:a.id});active.current=null;setOffer(null);setTransfer(null);setPicked(null);};
- const share=async()=>{
-   const url=location.origin+location.pathname+'?room='+encodeURIComponent(code);
-   try{await navigator.clipboard.writeText(url);note('Invite link copied');}catch{note('Copy this link: '+url);}
- };
- const copyCode=async()=>{try{await navigator.clipboard.writeText(code);note('Room code copied');}catch{note('Code: '+code);}};
- const statusText=peerStatus==='connected'?'Peer connected':peerStatus==='connecting'?'Connecting peers…':peerStatus==='disconnected'?'Peer disconnected':'Waiting for peer';
- const browse=useRef(null);
- return <div className="app">
-   <header className="topbar shell">
-     <button className="brand" onClick={leave} aria-label="PeerDrop home"><span className="brandmark"><Send size={19}/></span><span>peer<span className="brand-accent">drop</span><i>.</i></span></button>
-     <div className="topright"><span className={'server-status '+(socketStatus==='online'?'online':'')}><span className="statusdot"/> {socketStatus==='online'?'Network online':'Connecting…'}</span><span className="top-divider"/><a href="https://github.com/pb1803/peerdrop" target="_blank" rel="noreferrer" className="github-link">GitHub <ArrowUpRight size={15}/></a></div>
-   </header>
-   <main>
-   {screen==='home'?<div className="shell hero-layout">
-     <section className="hero">
-       <div className="eyebrow"><span className="tiny-circle"/> THE SIMPLE WAY TO SHARE</div>
-       <h1>Big files.<br/><span>Small effort.</span></h1>
-       <p className="intro">Transfer files directly between your devices. No sign-ups, no cloud uploads, no complicated setup. Just connect and send.</p>
-       <div className="hero-points"><span><ShieldCheck size={17}/> Private by design</span><span><Globe2 size={17}/> Works across devices</span></div>
-       <div className="how-it-works"><div className="how-heading">HOW IT WORKS</div><div className="steps"><div><b>01</b><span>Create a room</span></div><ChevronRight size={15}/><div><b>02</b><span>Connect a device</span></div><ChevronRight size={15}/><div><b>03</b><span>Drop your file</span></div></div></div>
-     </section>
-     <section className="connect-card">
-       <div className="card-header"><div className="round-icon"><MonitorSmartphone size={24}/></div><span className="pill"><span className="green-dot"/> END-TO-END TRANSFER</span></div>
-       <h2>Start sharing</h2><p>Choose how you'd like to connect your devices.</p>
-       <button className="primary action" onClick={createRoom} disabled={socketStatus!=='online'}><span><Plus size={21}/> Create a room</span><ArrowRight size={19}/></button>
-       <div className="or"><span/>OR JOIN AN EXISTING ROOM<span/></div>
-       <label className="field-label" htmlFor="room-code">ENTER ROOM CODE</label>
-       <div className="join-row"><input id="room-code" placeholder="e.g. K7MP2A" maxLength={6} value={joinCode} onChange={e=>setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,''))} onKeyDown={e=>{if(e.key==='Enter')joinRoom();}}/><button onClick={joinRoom} className="join-button" disabled={socketStatus!=='online'} aria-label="Join room"><ArrowRight size={21}/></button></div>
-       <div className="card-foot"><LockKeyhole size={16}/> Your files are never stored on our servers.</div>
-     </section>
-   </div>:<div className="shell room-layout">
-      <div className="room-title"><div><button className="back" onClick={leave}>← Back to home</button><h1>Your sharing room<span className="blue-period">.</span></h1><p>Share your room code with another device to connect.</p></div><span className={'peer-badge '+(peerStatus==='connected'?'ready':'')}><span className="statusdot"/>{statusText}</span></div>
-      <div className="room-grid">
-        <aside className="room-aside">
-          <div className="pane room-code-pane"><span className="pane-label"><Hash size={15}/> YOUR ROOM CODE</span><div className="code">{code}</div><button className="subtle-button" onClick={copyCode}><Copy size={17}/> Copy code</button><button className="subtle-button" onClick={share}><Link2 size={17}/> Copy invite link</button><div className="hint"><Info size={16}/> Rooms hold up to 2 devices and expire after 30 minutes.</div></div>
-          <div className="pane connection-pane"><div className="pane-label"><Users size={16}/> CONNECTED DEVICES</div><div className="device"><span className="device-icon"><MonitorSmartphone size={19}/></span><div><strong>This device</strong><small>You're here</small></div><CheckCircle2 size={18} className="active-check"/></div><div className="device"><span className="device-icon"><MonitorSmartphone size={19}/></span><div><strong>Other device</strong><small>{statusText}</small></div>{peerStatus==='connected'?<CheckCircle2 size={18} className="active-check"/>:<span className="waiting-orb"/>}</div></div>
-        </aside>
-        <section className="transfer-pane pane">
-           <div className="transfer-head"><div><div className="pane-label">FILE TRANSFER</div><h2>Send something great.</h2><p>Drop a file below to send it securely to your connected device.</p></div><span className="secure-icon"><ShieldCheck size={21}/></span></div>
-           {offer?<div className="incoming"><div className="incoming-symbol"><Download size={26}/></div><h3>Incoming file request</h3><div className="incoming-name">{formatName(offer.name)}</div><p>{readableBytes(offer.size)} · Accept this file from the other device?</p><div className="offer-actions"><button className="primary" onClick={()=>respond(true)}>Accept & download</button><button className="secondary" onClick={()=>respond(false)}>Decline</button></div></div>:null}
-           {transfer?<div className="transfer-state"><div className="file-row"><span className="file-symbol"><File size={24}/></span><div className="file-info"><strong>{formatName(transfer.name)}</strong><small>{readableBytes(transfer.size)} · {transfer.kind==='sending'?'Sending':'Receiving'}</small></div>{transfer.status==='complete'?<CheckCircle2 size={23} className="active-check"/>:null}</div><div className="progress-track"><span style={{width:transfer.progress+'%'}}/></div><div className="progress-caption"><span>{({preparing:'Preparing and hashing…',awaiting:'Waiting for recipient approval…',sending:'Sending securely…',receiving:'Receiving file…',verifying:'Verifying SHA-256 integrity…',complete:'Transfer complete · Integrity verified'})[transfer.status]}</span><b>{transfer.progress}%</b></div>{transfer.status==='complete'?<button className="subtle-button" onClick={()=>{setTransfer(null);setPicked(null);}}>Transfer another file <ArrowRight size={16}/></button>:<button className="cancel-button" onClick={cancel}>Cancel transfer</button>}</div>:null}
-           {!transfer&&!offer?<><div className={'dropzone '+(drag?'dragging':'')+(peerStatus!=='connected'?' inactive':'')} onDragOver={e=>{e.preventDefault();setDrag(true);}} onDragLeave={e=>{e.preventDefault();setDrag(false);}} onDrop={e=>{e.preventDefault();setDrag(false);choose(e.dataTransfer.files[0]);}} onClick={()=>browse.current?.click()} role="button" tabIndex={0} onKeyDown={e=>{if(e.key==='Enter'||e.key===' ')browse.current?.click();}}>
-             <input ref={browse} type="file" hidden onChange={e=>{choose(e.target.files[0]);e.target.value='';}}/>
-             <span className="upload-symbol"><UploadCloud size={31}/></span>
-             {picked?<><strong>{formatName(picked.name)}</strong><p>{readableBytes(picked.size)} · Ready to share</p></>:<><strong>Drag & drop your file here</strong><p>or <span>browse files</span> from your device</p></>}
-             <small>Maximum file size: 100 MB</small>
-           </div><button className="primary send-button" onClick={startSend} disabled={!picked||peerStatus!=='connected'}><Send size={18}/> Send file <ArrowRight size={17}/></button></>:null}
-           <div className="transfer-footer"><span><LockKeyhole size={16}/> WebRTC encrypted</span><span><ShieldCheck size={16}/> SHA-256 integrity</span><span><HardDrive size={16}/> No cloud storage</span></div>
+const STORAGE_KEY = 'peerdrop:prefs-v2';
+const HISTORY_KEY = 'peerdrop:history-v2';
+const defaultSettings = { name: 'My device', theme: 'light', notifications: true };
+function saved(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; } }
+const wsEndpoint = () => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+const roomUrl = code => location.origin + location.pathname + '?room=' + code;
+const iconFor = name => /\.(png|jpe?g|gif|webp|svg)$/i.test(name) ? FileImage :
+  /\.(zip|rar|7z|gz)$/i.test(name) ? FileArchive : FileText;
+function App() {
+  const [prefs, setPrefs] = useState(() => saved(STORAGE_KEY, defaultSettings));
+  const [historyItems, setHistoryItems] = useState(() => saved(HISTORY_KEY, []));
+  const [room, setRoom] = useState('');
+  const [joinCode, setJoinCode] = useState(new URLSearchParams(location.search).get('room')?.toUpperCase() || '');
+  const [server, setServer] = useState('connecting');
+  const [peer, setPeer] = useState('waiting');
+  const [notice, setNotice] = useState('');
+  const [incoming, setIncoming] = useState(null);
+  const [activity, setActivity] = useState(null);
+  const [queue, setQueue] = useState([]);
+  const [diagnostics, setDiagnostics] = useState(null);
+  const [view, setView] = useState('transfer');
+  const [showQR, setShowQR] = useState(true);
+  const [hoverDrop, setHoverDrop] = useState(false);
+  const [busySaving, setBusySaving] = useState(false);
+  const ws = useRef(null), rtc = useRef(null), dataChannel = useRef(null), pendingIce = useRef([]),
+    makingOffer = useRef(false), isInitiator = useRef(false), fileInput = useRef(null),
+    transfer = useRef(null), handler = useRef(null), roomRef = useRef(''), reconnectTimer = useRef(null);
+  const notify = message => setNotice(message);
+  useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); document.documentElement.dataset.theme = prefs.theme; }, [prefs]);
+  useEffect(() => { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems)); }, [historyItems]);
+  const track = result => {
+    if (result.kind === 'incoming') { setIncoming(result); setActivity(null); }
+    if (result.kind === 'queue') setQueue(result.entries);
+    if (result.kind === 'offer-sent') {
+      setActivity({ ...result, role: 'sender', status: 'awaiting', percent: 0, speed: 0, offset: 0 });
+      setQueue(q => q.slice(1));
+    }
+    if (result.kind === 'progress') setActivity(result);
+    if (result.kind === 'complete') {
+      setActivity(old => old?.id === result.id ? { ...old, status: 'complete', percent: 100 } : old);
+      setIncoming(null);
+      setHistoryItems(prev => [{ id: result.id, name: result.name, size: result.size, role: result.role,
+        at: new Date().toISOString() }, ...prev].slice(0, 30));
+      notify('File verified and delivered successfully.');
+    }
+    if (result.kind === 'cancelled' || result.kind === 'declined') {
+      setActivity(null); setIncoming(null); notify(result.message || 'Transfer declined');
+    }
+    if (result.kind === 'error' || result.kind === 'interrupted') notify(result.message || 'Transfer interrupted');
+    if (result.kind === 'connected') { setPeer('connected'); notify('Peer connected. Ready to transfer.'); }
+    if (result.kind === 'disconnected') setPeer('disconnected');
+  };
+  const trackRef = useRef(track); trackRef.current = track;
+  if (!transfer.current) transfer.current = createTransferManager(evt => trackRef.current(evt));
+  const signal = body => { if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(body)); };
+  const clearPeer = () => {
+    transfer.current.disconnect();
+    try { dataChannel.current?.close(); rtc.current?.close(); } catch {}
+    dataChannel.current = null; rtc.current = null; pendingIce.current = [];
+    setIncoming(null); setActivity(null); setQueue([]); setPeer('waiting'); setDiagnostics(null);
+  };
+  const attachChannel = channel => {
+    dataChannel.current = channel;
+    transfer.current.attach(channel);
+  };
+  const makeOffer = async (iceRestart = false) => {
+    const p = rtc.current;
+    if (!p || makingOffer.current || p.signalingState !== 'stable') return;
+    makingOffer.current = true;
+    try {
+      const description = await p.createOffer({ iceRestart });
+      await p.setLocalDescription(description);
+      signal({ type: 'offer', data: p.localDescription.toJSON() });
+    } finally { makingOffer.current = false; }
+  };
+  const initRTC = async initiator => {
+    clearPeer(); isInitiator.current = initiator;
+    setPeer('connecting');
+    let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    try {
+      const response = await fetch('/api/ice-config', { cache: 'no-store' });
+      if (response.ok) { const cfg = await response.json(); if (Array.isArray(cfg.iceServers) && cfg.iceServers.length) iceServers = cfg.iceServers; }
+    } catch { /* local fallback STUN */ }
+    const pc = new RTCPeerConnection({ iceServers }); rtc.current = pc;
+    pc.onicecandidate = ({ candidate }) => { if (candidate) signal({ type: 'ice', data: candidate.toJSON() }); };
+    pc.ondatachannel = event => attachChannel(event.channel);
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') setPeer('connected');
+      if (pc.connectionState === 'disconnected') setPeer('reconnecting');
+      if (pc.connectionState === 'failed') {
+        setPeer('reconnecting');
+        if (isInitiator.current) makeOffer(true).catch(() => setPeer('disconnected'));
+        else notify('Connection interrupted; asking the initiating device to reconnect.');
+      }
+      if (pc.connectionState === 'closed') setPeer('disconnected');
+    };
+    if (initiator) { attachChannel(pc.createDataChannel('peerdrop-v2', { ordered: true })); await makeOffer(); }
+  };
+  const flushIce = async () => {
+    const pc = rtc.current;
+    if (!pc?.remoteDescription) return;
+    const all = pendingIce.current.splice(0);
+    for (const candidate of all) { try { await pc.addIceCandidate(candidate); } catch (e) { console.warn('ICE candidate rejected', e); } }
+  };
+  const handleSignal = async msg => {
+    if (msg.type === 'created' || msg.type === 'joined') {
+      roomRef.current = msg.code; setRoom(msg.code); setPeer('waiting');
+      history.replaceState(null, '', location.pathname + '?room=' + msg.code);
+    } else if (msg.type === 'peer-ready') await initRTC(!!msg.initiator);
+    else if (msg.type === 'offer') {
+      if (!rtc.current) await initRTC(false);
+      const pc = rtc.current;
+      if (pc.signalingState !== 'stable') {
+        // Only the server-designated initiator creates offers, so glare is unexpected.
+        notify('Negotiation was interrupted. Recreate the room if this persists.'); return;
+      }
+      await pc.setRemoteDescription(msg.data); await flushIce();
+      await pc.setLocalDescription(await pc.createAnswer());
+      signal({ type: 'answer', data: pc.localDescription.toJSON() });
+    } else if (msg.type === 'answer') {
+      if (rtc.current?.signalingState === 'have-local-offer') {
+        await rtc.current.setRemoteDescription(msg.data); await flushIce();
+      }
+    } else if (msg.type === 'ice') {
+      if (rtc.current?.remoteDescription) {
+        try { await rtc.current.addIceCandidate(msg.data); } catch (e) { console.warn('ICE candidate rejected', e); }
+      } else pendingIce.current.push(msg.data);
+    } else if (msg.type === 'peer-left') { clearPeer(); notify('The other device left. Waiting for a device to join.'); }
+    else if (msg.type === 'error') notify(msg.message);
+  };
+  handler.current = handleSignal;
+  useEffect(() => {
+    let mounted = true, socket, retry;
+    const connect = () => {
+      if (!mounted) return;
+      socket = new WebSocket(wsEndpoint()); ws.current = socket;
+      setServer('connecting');
+      socket.onopen = () => { setServer('online'); notify(''); };
+      socket.onmessage = event => {
+        try { Promise.resolve(handler.current(JSON.parse(event.data))).catch(e => notify(e.message)); } catch {}
+      };
+      socket.onclose = () => {
+        if (!mounted) return;
+        setServer('offline'); clearPeer(); setRoom(''); roomRef.current = '';
+        notify('Server disconnected. Reconnecting; create a fresh room when online.');
+        retry = setTimeout(connect, 2500);
+      };
+    };
+    connect();
+    return () => { mounted = false; clearTimeout(retry); socket?.close(); transfer.current.disconnect(); rtc.current?.close(); };
+  }, []);
+  useEffect(() => {
+    if (!room) return;
+    let lastBytes = null, lastAt = null;
+    const id = setInterval(async () => {
+      const pc = rtc.current;
+      if (!pc || pc.connectionState !== 'connected') return;
+      try {
+        const stats = await pc.getStats();
+        let pair, local, remote;
+        stats.forEach(s => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId); });
+        if (!pair) stats.forEach(s => { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s; });
+        if (!pair) return;
+        local = stats.get(pair.localCandidateId); remote = stats.get(pair.remoteCandidateId);
+        const total = (pair.bytesSent || 0) + (pair.bytesReceived || 0);
+        const instant = lastBytes !== null ? Math.round((total - lastBytes) / Math.max(.1, (Date.now() - lastAt) / 1000)) : 0;
+        lastBytes = total; lastAt = Date.now();
+        setDiagnostics({ route: local?.candidateType === 'relay' || remote?.candidateType === 'relay' ? 'TURN relayed' :
+          local?.candidateType === 'host' && remote?.candidateType === 'host' ? 'Direct (host)' : 'Direct (NAT traversed)',
+          protocol: local?.protocol?.toUpperCase() || 'Unknown', rtt: pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null,
+          bytesSent: pair.bytesSent || 0, bytesReceived: pair.bytesReceived || 0, throughput: Math.max(0, instant) });
+      } catch {}
+    }, 1500);
+    return () => clearInterval(id);
+  }, [room]);
+  const createRoom = () => { if (server !== 'online') return notify('Signaling server unavailable'); signal({ type: 'create' }); };
+  const join = () => {
+    const code = joinCode.trim().toUpperCase();
+    if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return notify('Enter a valid 6-character room code');
+    if (server !== 'online') return notify('Signaling server unavailable');
+    signal({ type: 'join', code });
+  };
+  const leave = () => {
+    signal({ type: 'leave' }); clearPeer(); setRoom(''); roomRef.current = '';
+    history.replaceState(null, '', location.pathname);
+  };
+  const copy = async string => { try { await navigator.clipboard.writeText(string); notify('Copied to clipboard'); } catch { notify(string); } };
+  const addFiles = list => {
+    const files = Array.from(list || []);
+    if (!files.length) return;
+    const result = transfer.current.enqueue(files);
+    if (result.rejected) notify(result.rejected + ' files not queued (file limit, invalid name, or queue full).');
+    else notify(result.added + ' file(s) added to transfer queue');
+  };
+  const accept = async () => {
+    if (!incoming) return;
+    setBusySaving(true);
+    try {
+      let writer = null;
+      if (window.showSaveFilePicker) {
+        // User gesture comes directly from the Accept button.
+        const handle = await window.showSaveFilePicker({ suggestedName: incoming.name });
+        writer = await handle.createWritable();
+      } else if (incoming.size > MEMORY_LIMIT) {
+        notify('Your browser cannot stream large downloads. Use a desktop browser supporting Save File.');
+        return;
+      }
+      await transfer.current.accept(writer);
+      setIncoming(null);
+    } catch (e) {
+      if (e.name !== 'AbortError') notify('Cannot open save location: ' + e.message);
+    } finally { setBusySaving(false); }
+  };
+  const decline = () => { transfer.current.decline(); setIncoming(null); };
+  const setPref = (key, val) => setPrefs(prev => ({ ...prev, [key]: val }));
+  const peerLabel = peer === 'connected' ? 'Securely connected' : peer === 'connecting' ? 'Connecting peers…' :
+    peer === 'reconnecting' ? 'Reconnecting…' : peer === 'disconnected' ? 'Disconnected' : 'Waiting for device';
+  const invite = room ? roomUrl(room) : '';
+  return <div className="app v2-app">
+    <header className="topbar shell v2-header">
+      <button className="brand" onClick={leave} aria-label="PeerDrop home">
+        <span className="brandmark"><Send size={19}/></span><span>peer<span className="brand-accent">drop</span><i>.</i></span>
+      </button>
+      <div className="topright"><span className={'server-status ' + (server === 'online' ? 'online' : '')}>
+        <span className="statusdot"/> {server === 'online' ? 'Signaling online' : 'Connecting…'}
+      </span><button className="icon-button" title="Toggle theme" onClick={() => setPref('theme', prefs.theme === 'light' ? 'dark' : 'light')}>
+        {prefs.theme === 'light' ? <Moon size={18}/> : <Sun size={18}/>}</button>
+        <a className="github-link" href="https://github.com/pb1803/peerdrop" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
+    </header>
+    <main className="shell v2-main">
+      {!room ? <div className="v2-landing">
+        <section className="v2-hero">
+          <span className="v2-kicker"><span/> SIMPLE. DIRECT. PRIVATE.</span>
+          <h1>Your files.<br/><em>Your connection.</em></h1>
+          <p>Share photos, documents and large files directly between devices. No accounts, no cloud uploads, and no unnecessary steps.</p>
+          <div className="v2-hero-tags"><span><ShieldCheck size={17}/> Encrypted WebRTC</span><span><Globe2 size={17}/> Across networks*</span><span><Files size={17}/> Multi-file queue</span></div>
+          <div className="v2-proof"><div className="v2-proof-icon"><LockKeyhole size={21}/></div><div><strong>Built for privacy</strong><small>Your files never pass through our signaling server. Some networks require an encrypted TURN relay.</small></div></div>
         </section>
-      </div>
-    </div>}
-   </main>
-   <div className="shell feature-strip"><div><span className="feature-symbol"><LockKeyhole size={20}/></span><span><strong>Private by default</strong><small>Direct device-to-device transfers</small></span></div><div><span className="feature-symbol"><Signal size={20}/></span><span><strong>No accounts needed</strong><small>Get connected in seconds</small></span></div><div><span className="feature-symbol"><ShieldCheck size={20}/></span><span><strong>Verified delivery</strong><small>SHA-256 integrity checking</small></span></div></div>
-   <footer className="footer shell"><span>© 2026 PeerDrop. Built for a more open web.</span><span>Made to make sharing easier <span className="heart">♥</span></span></footer>
-   {error?<div className="alert" role="alert"><WifiOff size={17}/><span>{error}</span><button onClick={()=>setError('')} aria-label="Dismiss error"><X size={17}/></button></div>:null}
-   {toast?<div className="toast"><Check size={16}/>{toast}</div>:null}
- </div>;
+        <section className="connect-card v2-connect">
+          <span className="v2-card-icon"><Monitor size={25}/></span>
+          <h2>Connect your devices</h2><p>Start a private session in seconds.</p>
+          <button className="primary action" disabled={server !== 'online'} onClick={createRoom}><span><Plus size={20}/> Create a new room</span><ArrowRight size={19}/></button>
+          <div className="or"><span/>OR JOIN A ROOM<span/></div>
+          <label className="field-label" htmlFor="joinCode">6-CHARACTER ROOM CODE</label>
+          <div className="join-row"><input id="joinCode" value={joinCode} maxLength={6} placeholder="e.g. K7MP2A" onKeyDown={e => { if (e.key === 'Enter') join(); }}
+            onChange={e => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}/>
+            <button className="join-button" disabled={server !== 'online'} onClick={join} aria-label="Join room"><ArrowRight size={21}/></button></div>
+          <div className="card-foot"><ShieldCheck size={16}/> No accounts. No permanent file storage.</div>
+        </section>
+      </div> : <>
+        <div className="v2-room-heading"><div><button className="v2-back" onClick={leave}><ArrowLeft size={15}/> Leave room</button>
+          <h1>Share with another device<span>.</span></h1><p>Connect, select files, and watch them arrive securely.</p></div>
+          <span className={'v2-status ' + (peer === 'connected' ? 'connected' : '')}><span className="statusdot"/>{peerLabel}</span>
+        </div>
+        <div className="v2-workspace">
+          <aside className="v2-sidebar">
+            <section className="pane v2-room-card"><div className="pane-label">YOUR ROOM CODE</div>
+              <button className="v2-code" title="Copy room code" onClick={() => copy(room)}>{room}<Copy size={15}/></button>
+              <p>Scan to join from another device</p>
+              <button className="v2-qr-toggle" onClick={() => setShowQR(v => !v)}>{showQR ? 'Hide QR code' : 'Show QR code'} <ChevronDown size={15}/></button>
+              {showQR && <div className="v2-qr"><QRCodeSVG value={invite} size={150} bgColor="#ffffff" fgColor="#183054" includeMargin/></div>}
+              <button className="subtle-button" onClick={() => copy(invite)}><Link2 size={16}/> Copy invite link</button>
+              <small className="v2-expiry">Rooms expire after 30 minutes. Maximum 2 peers.</small>
+            </section>
+            <section className="pane v2-device-card"><span className="pane-label">DEVICES</span>
+              <div className="v2-device-row"><span><Monitor size={18}/></span><div><strong>{prefs.name || 'My device'}</strong><small>This device</small></div><CheckCircle2 className="green-icon" size={18}/></div>
+              <div className="v2-device-row"><span><Smartphone size={18}/></span><div><strong>Remote device</strong><small>{peerLabel}</small></div><span className={peer === 'connected' ? 'v2-live-dot' : 'v2-wait-dot'}/></div>
+            </section>
+            <section className="pane v2-nav-card">
+              <button className={view === 'transfer' ? 'selected' : ''} onClick={() => setView('transfer')}><UploadCloud size={17}/> Transfer files</button>
+              <button className={view === 'network' ? 'selected' : ''} onClick={() => setView('network')}><Activity size={17}/> Network X-Ray</button>
+              <button className={view === 'history' ? 'selected' : ''} onClick={() => setView('history')}><Files size={17}/> History</button>
+              <button className={view === 'settings' ? 'selected' : ''} onClick={() => setView('settings')}><Settings2 size={17}/> Settings</button>
+            </section>
+          </aside>
+          <section className="pane v2-content">
+            {view === 'transfer' && <>
+              <div className="v2-content-title"><div><span className="pane-label">SECURE FILE TRANSFER</span><h2>Send something great.</h2><p>Choose up to 100 files. Each file is verified block by block.</p></div><span className="secure-icon"><ShieldCheck size={22}/></span></div>
+              {incoming && <div className="v2-incoming"><Download size={28}/><h3>Incoming file</h3><strong>{incoming.name}</strong><p>{bytes(incoming.size)} · {incoming.size > MEMORY_LIMIT ? 'Save-to-disk required' : 'Choose where to save or download'}</p>
+                <div className="v2-button-row"><button disabled={busySaving} className="primary" onClick={accept}>Accept & save</button><button className="secondary" onClick={decline}>Decline</button></div></div>}
+              {activity && <div className="v2-active">
+                <div className="v2-active-top"><span className="v2-file-icon">{React.createElement(iconFor(activity.name || ''))}</span><div><strong>{activity.name}</strong><small>{bytes(activity.size || 0)} · {activity.role === 'sender' ? 'Sending' : 'Receiving'}</small></div><b>{activity.percent || 0}%</b></div>
+                <div className="progress-track"><span style={{ width: (activity.percent || 0) + '%' }}/></div>
+                <div className="v2-active-info"><span>{({awaiting:'Waiting for acceptance',sending:'Transferring',receiving:'Receiving',paused:'Paused',verifying:'Verifying delivery',complete:'Verified & complete',interrupted:'Connection interrupted'})[activity.status] || 'Preparing'}</span><span>{activity.speed ? bytes(activity.speed) + '/s' : '—'}</span></div>
+                {activity.status === 'sending' && <button className="subtle-button" onClick={() => transfer.current.pause()}><Pause size={16}/> Pause</button>}
+                {activity.status === 'paused' && activity.role === 'sender' && <button className="subtle-button" onClick={() => transfer.current.resume()}><Play size={16}/> Resume</button>}
+                {activity.status === 'complete' ? <button className="subtle-button" onClick={() => setActivity(null)}><Check size={16}/> Done</button> :
+                  <button className="v2-cancel" onClick={() => transfer.current.cancel()}>Cancel transfer</button>}
+              </div>}
+              <div className={'v2-drop ' + (hoverDrop ? 'over' : '')} onClick={() => fileInput.current?.click()}
+                onDragOver={e => { e.preventDefault(); setHoverDrop(true); }}
+                onDragLeave={e => { e.preventDefault(); setHoverDrop(false); }}
+                onDrop={e => { e.preventDefault(); setHoverDrop(false); addFiles(e.dataTransfer.files); }}
+                onKeyDown={e => { if (e.key === 'Enter') fileInput.current?.click(); }}
+                tabIndex={0} role="button" aria-label="Choose files">
+                <input hidden type="file" multiple ref={fileInput} onChange={e => { addFiles(e.target.files); e.target.value = ''; }}/>
+                <span className="v2-upload"><UploadCloud size={30}/></span>
+                <strong>Drag files here, or click to browse</strong>
+                <p>Queue multiple files and send them one by one</p>
+                <small>Up to 2 GB per file. Above 100 MB requires Save File support on receiver.</small>
+              </div>
+              <div className="v2-queue-title"><strong>Up next</strong><span>{queue.length} queued</span></div>
+              {queue.length ? queue.map((item, index) => <div className="v2-queue-item" key={index}><Files size={18}/><span>{item.name}</span><small>{bytes(item.size)}</small></div>) :
+                <div className="v2-empty-queue">No files in queue. Add a file to get started.</div>}
+              <div className="v2-transfer-foot"><span><LockKeyhole size={15}/> WebRTC encrypted</span><span><ShieldCheck size={15}/> SHA-256 blocks</span><span><HardDrive size={15}/> No server uploads</span></div>
+            </>}
+            {view === 'network' && <>
+              <div className="v2-content-title"><div><span className="pane-label">NETWORK DIAGNOSTICS</span><h2>Network X-Ray</h2><p>Real ICE connection statistics from your browser.</p></div><Activity size={25}/></div>
+              <div className="v2-metrics">
+                <div><small>Connection path</small><strong>{diagnostics?.route || 'Not connected'}</strong></div>
+                <div><small>Transport</small><strong>{diagnostics?.protocol || '—'}</strong></div>
+                <div><small>Round-trip time</small><strong>{diagnostics?.rtt != null ? diagnostics.rtt + ' ms' : '—'}</strong></div>
+                <div><small>Combined transport rate</small><strong>{diagnostics ? bytes(diagnostics.throughput) + '/s' : '—'}</strong></div>
+                <div><small>Bytes transmitted</small><strong>{diagnostics ? bytes(diagnostics.bytesSent) : '—'}</strong></div>
+                <div><small>Bytes received</small><strong>{diagnostics ? bytes(diagnostics.bytesReceived) : '—'}</strong></div>
+              </div>
+              <div className="v2-info"><Info size={17}/><p>Direct (host) usually indicates nearby/local routing, but does not prove devices share Wi-Fi. A TURN relay indicates the connection is encrypted through a relay server. Metrics include WebRTC overhead, so they are not equal to application file throughput.</p></div>
+            </>}
+            {view === 'history' && <>
+              <div className="v2-content-title"><div><span className="pane-label">THIS BROWSER</span><h2>Transfer history</h2><p>Only file metadata is remembered locally. No file contents are stored here.</p></div><Files size={25}/></div>
+              {historyItems.length ? historyItems.map(h => <div className="v2-history" key={h.id}><span className="v2-file-icon">{React.createElement(iconFor(h.name))}</span>
+                <div><strong>{h.name}</strong><small>{h.role === 'sender' ? 'Sent' : 'Received'} · {bytes(h.size)} · {new Date(h.at).toLocaleString()}</small></div><CheckCircle2 size={19} className="green-icon"/></div>) : <div className="v2-empty">Your verified transfers will appear here.</div>}
+              {!!historyItems.length && <button className="secondary" onClick={() => setHistoryItems([])}>Clear local history</button>}
+            </>}
+            {view === 'settings' && <>
+              <div className="v2-content-title"><div><span className="pane-label">PERSONALIZE</span><h2>Preferences</h2><p>Settings are stored in your current browser.</p></div><Settings2 size={25}/></div>
+              <label className="v2-setting">Device nickname<input maxLength={32} value={prefs.name} onChange={e => setPref('name', e.target.value)}/></label>
+              <label className="v2-setting">Appearance<select value={prefs.theme} onChange={e => setPref('theme', e.target.value)}><option value="light">Light</option><option value="dark">Dark</option></select></label>
+              <div className="v2-info"><Info size={17}/><p>Device names are displayed only on this browser in this version. File contents are transmitted over WebRTC; neither the signaling server nor transfer history stores the files.</p></div>
+            </>}
+          </section>
+        </div>
+      </>}
+    </main>
+    <div className="shell v2-bottom-features"><div><LockKeyhole size={20}/><span><strong>Private transfers</strong><small>Files remain off our signaling server</small></span></div>
+      <div><Gauge size={20}/><span><strong>Smart flow control</strong><small>256 KiB verified blocks</small></span></div>
+      <div><CheckCircle2 size={20}/><span><strong>Integrity first</strong><small>Every block SHA-256 checked</small></span></div></div>
+    <footer className="shell footer v2-footer"><span>© PeerDrop · Secure device-to-device sharing</span><a href="https://github.com/pb1803/peerdrop" target="_blank" rel="noopener noreferrer">Open source on GitHub ↗</a></footer>
+    {notice && <div className="v2-notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss"><X size={16}/></button></div>}
+  </div>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

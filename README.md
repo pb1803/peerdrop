@@ -1,20 +1,25 @@
-# PeerDrop
+# PeerDrop — private browser-to-browser file sharing
 
-**Send files, not worries.** PeerDrop is a responsive, room-based, browser-to-browser file sharing application powered by WebRTC DataChannels. The signaling server **never receives file contents**.
+[![CI](https://github.com/pb1803/peerdrop/actions/workflows/ci.yml/badge.svg)](https://github.com/pb1803/peerdrop/actions)
+**Live app:** https://peerdrop-pb1803.onrender.com
 
-## Features
+PeerDrop transfers files directly between browsers over **WebRTC DataChannels** with a Node.js WebSocket signaling server. **No file content goes through the signaling server.** A TURN server, when configured and needed, relays WebRTC-encrypted traffic.
 
-- One-click room creation and 6-character invite codes
-- Direct peer-to-peer file transfer and live progress
-- Explicit accept/decline before sending a file
-- SHA-256 verification after receipt
-- 16 KiB chunk streaming with backpressure, 100 MiB file cap
-- No accounts, no server-side file storage, rooms automatically expire
-- Shareable room links, responsive drag-and-drop interface
-- Room capacity, rate limiting, heartbeat, WebSocket origin checks
-- Built-in health endpoint, tests, GitHub Actions CI and Render blueprint
+## v2 features
 
-## Local development
+- Room invites via six-character code, share link, or QR code
+- Responsive UI with light/dark modes, mobile-first device pairing and device nickname
+- **Multiple-file queue**: up to 100 entries, transferred sequentially
+- **Verified streaming blocks**: 256 KiB block SHA-256 digests, 16 KiB transport frames and acknowledgement-driven flow control
+- **Up to 2 GiB per file**, with important platform limitations: over 100 MiB requires the receiving browser to support `showSaveFilePicker()` and streamed filesystem writes
+- Pause and resume **within an active connection**, cancel, status, progress and transfer speed
+- WebRTC connection stats (direct/relay path, protocol, round-trip time, raw transport bytes)
+- Browser-local transfer history (only metadata; never file content)
+- Optional short-lived TURN REST API credentials (requires Coturn-compatible TURN shared secret)
+- PWA manifest/service worker with offline shell; transfers themselves require connectivity
+- Room TTL, rate limits, origin validation, basic schema checks, CI and automated tests
+
+## Quick start
 
 Requires Node.js 20+.
 
@@ -25,47 +30,77 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173** in two browsers or tabs. Create a room in one, join from the other, then select a file to transfer. For production: `npm run build && npm start`, then open **http://localhost:3001**.
+Open http://localhost:5173 on two browser tabs. Create a room, enter the code on the second, choose files, and accept/save on the receiving side.
+
+Production build:
 
 ```bash
-npm test
-npm run build
+npm run check
+npm start
 ```
 
-## Architecture
+After building, the server serves the UI and signaling at http://localhost:3001.
+
+## Connection architecture
 
 ```text
- Browser A ---- WebSocket signaling ----> Node.js server <---- signaling ---- Browser B
+ Browser A ==== WebSocket signaling ==== Node server ==== signaling ==== Browser B
      |                                                                  |
-     +---------------------- WebRTC DataChannel ------------------------+
-               File metadata, chunks, acknowledgments and SHA-256
+     +============= WebRTC SCTP/DTLS data channel ======================+
+        Chunk metadata --> binary frames --> verified block --> ACK
 ```
 
-The server stores only two WebSocket connections per temporary room, and relays SDP/ICE messages; data moves between browser peers. WebRTC uses DTLS encryption in transit. The final SHA-256 is used for corruption detection, **not to authenticate an untrusted peer**; share codes only with intended recipients. Sender hashes the file before sending, and receiver hashes after download.
+ICE negotiates the peer path. STUN is configured by default. **STUN-only does not guarantee cross-network connectivity.**
 
-## Production deployment
+### TURN deployment (recommended for reliability)
 
-The repository contains `render.yaml` for a single Render Node web service. Deploy with Render's Blueprint workflow, and set `PUBLIC_ORIGIN=https://YOUR-DOMAIN` if proxying or changing host headers. Production requires HTTPS (and WSS) for WebRTC APIs.
+Provision a trusted TURN service compatible with Coturn REST shared-secret credentials. Set these environment variables **only on the server**:
 
-**Network caveat:** This project includes Google's public STUN server for ICE discovery. STUN alone does *not* guarantee connectivity across symmetric NAT, restrictive corporate networks, or certain cellular networks. For reliable connections across all networks, configure a TURN service in `src/main.jsx` using credentials issued by a trusted TURN provider. TURN relays encrypted WebRTC traffic, which means it is not always a strictly direct path; the signaling server still does not store file contents.
+```text
+TURN_URLS=turn:relay.example.com:3478?transport=udp,turns:relay.example.com:5349?transport=tcp
+TURN_SHARED_SECRET=<long random shared secret matching Coturn static-auth-secret>
+PUBLIC_ORIGIN=https://peerdrop-pb1803.onrender.com
+```
 
-**Hosting caveat:** Free instances can sleep; the first connection may be delayed after inactivity. Use always-on hosting for production availability. One process keeps rooms in memory: scaling to multiple signaling instances requires shared room state and sticky connections or a distributed signaling layer.
+PeerDrop's `GET /api/ice-config` produces short-lived HMAC-based username/credential pairs. Never put the shared secret in the browser bundle. The Render web service does **not** itself provide a UDP TURN relay. You must provision one separately and allow necessary UDP/TCP ports. Check Network X-Ray to see whether a TURN relay is actually used.
 
-## Limits and security notes
+## Transfer protocol v2
 
-- **One peer pair per room**, one active transfer at a time.
-- **100 MiB max file size**, enforced by sender and receiver; the receiving browser holds file chunks in memory. Do not use for large-scale or archival storage.
-- No file content on the server; no account or long-term identity system.
-- Join codes are access tokens: anyone possessing a code can join while a slot remains.
-- No persistent transfer history or resumable transfer after a disconnected peer.
-- Verify a remote peer's identity out of band when confidentiality is critical.
-- Never treat SHA-256 alone as end-to-end peer authentication.
-- Rooms expire 30 minutes after creation; create a new room for a fresh session.
+1. Sender offers metadata (name, size, random id), receiver explicitly accepts.
+2. Sender reads one 256 KiB block via `File.slice().arrayBuffer()`, hashes it, and sends the block descriptor.
+3. Sender transmits ordered 16 KiB binary frames with bounded WebRTC buffered amount.
+4. Receiver checks the assembled block length and SHA-256. If valid, it writes the block and sends an offset acknowledgement.
+5. Sender advances **only after** block ACK, then sends next block.
+6. Receiver checks final byte length and closes the file; sender waits for the receiver's verified confirmation.
+7. Next queued file starts.
 
-## Technical stack
+Integrity hashes detect accidental corruption, but **do not authenticate the identity of an unknown peer**. Verify recipients out of band when confidentiality matters.
 
-React, Vite, Lucide icons, Node.js, ws, WebRTC DataChannels, Web Crypto SHA-256, GitHub Actions.
+### Platform limitations and known follow-ups
 
-## Resume direction
+- Streaming save requires File System Access API `showSaveFilePicker()` (commonly Chrome/Edge desktop); phones and Safari may use in-memory downloads up to **100 MiB** only.
+- No full transfer persistence or resume across refresh/reconnect yet. Pause/resume works while the data channel stays connected. ICE restart is attempted after ICE failure; an interrupted transfer still requires retry.
+- File batches are sequential; no folder hierarchy preservation or ZIP packaging.
+- Same-Wi-Fi transfer was manually verified for v1. v2 requires new two-device manual validation across networks.
+- Two devices per temporary room; room expires 30 minutes after creation, including during long transfers.
+- History is local to browser and stores file names, size, timestamp and direction only.
+- Room link is effectively an invitation credential. Peer identity is **not yet cryptographically authenticated**.
+- Browser PWA shell can load offline, but neither signaling nor transfers work offline without a local signaling service.
 
-Demonstrable browser networking and signaling, ICE/SDP exchange, congestion/backpressure handling, integrity verification, UI state machines, event-driven server cleanup and integration tests. Benchmark transfer speeds and reliability on multiple network types before claiming measured performance.
+## Testing
+
+```bash
+npm run check
+```
+
+For manual release verification test: laptop ↔ mobile over Wi-Fi; Wi-Fi ↔ 5G; two distant networks with TURN; zero-byte file; 1-byte file; multi-file queue; file above 100 MiB with streamed saving; pause/resume/cancel; network disconnect and reconnect; refresh during transfer; 30-min expiry; concurrent join rejection.
+
+## Production
+
+`render.yaml` configures a single Render Node service with an HTTP health endpoint. Production UI needs HTTPS for Web Crypto and File System Access. Room state stays in memory; scaling to more signaling instances requires shared room coordination.
+
+## Engineering topics
+
+Computer networks (WebRTC, ICE, NAT traversal, SCTP/DTLS), streaming I/O, backpressure, hashing, state machines, REST-style ephemeral TURN credentials, real-time metrics, responsive frontend, tests and CI/CD.
+
+Do not claim measured speed improvements or universal NAT support until benchmarked on representative devices and networks.
