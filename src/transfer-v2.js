@@ -28,6 +28,8 @@ export const nowMs = () => performance.now();
 export function createTransferManager(emit = () => {}) {
   let channel = null, active = null, queue = [], incoming = null, receivingChain = Promise.resolve(), pumping = false, sentAt = 0;
   let paused = false;
+  let ackTimer = null;
+  const clearAckTimer = () => { if (ackTimer) clearTimeout(ackTimer); ackTimer = null; };
   const notify = (kind, extra = {}) => emit({ kind, ...extra });
   const control = m => {
     if (channel?.readyState !== 'open') return false;
@@ -42,10 +44,11 @@ export function createTransferManager(emit = () => {}) {
       size: active.size, offset, percent: active.size ? Math.round(100 * offset / active.size) : 100,
       speed: Math.round(offset / elapsed), paused, status: active.status });
   };
-  const clearActive = () => { active = null; incoming = null; paused = false; pumping = false; };
+  const clearActive = () => { clearAckTimer(); active = null; incoming = null; paused = false; pumping = false; };
   const offerNext = () => {
     if (active || !queue.length || channel?.readyState !== 'open') return;
     const file = queue.shift();
+    notify('queue', { entries: queue.map(f => ({ name:f.name, size:f.size })) });
     active = { role: 'sender', file, id: crypto.randomUUID(), name: file.name, size: file.size,
       offset: 0, status: 'awaiting', startedAt: nowMs(), awaitingAck: false };
     if (!control({ type: 'file-offer', id: active.id, name: file.name, size: file.size })) return;
@@ -86,12 +89,20 @@ export function createTransferManager(emit = () => {}) {
       for (let offset = 0; offset < data.length; offset += FRAME_SIZE) {
         if (active !== a) return;
         await waitForBackpressure();
+        if (active !== a) return;
         channel.send(data.subarray(offset, Math.min(offset + FRAME_SIZE, data.length)));
       }
       sentAt = nowMs();
+      clearAckTimer();
+      ackTimer = setTimeout(() => {
+        if (active === a && a.awaitingAck) cancel('Receiver did not acknowledge the block within 45 seconds');
+      }, 45000);
     } catch (error) {
       if (active === a) { a.status = 'interrupted'; notify('interrupted', { message: error.message, id: a.id }); }
-    } finally { pumping = false; }
+    } finally {
+      pumping = false;
+      if (active === a && !paused && !a.awaitingAck && a.status === 'sending') queueMicrotask(() => pump());
+    }
   }
   async function consume(raw) {
     let m;
@@ -121,7 +132,7 @@ export function createTransferManager(emit = () => {}) {
                  m.offset <= Math.min(a.offset + BLOCK_SIZE, a.size)) {
         // Acknowledgements may only advance by one complete block.
         if (m.offset !== Math.min(a.offset + BLOCK_SIZE, a.size)) return;
-        a.offset = m.offset; a.awaitingAck = false; progress();
+        clearAckTimer(); a.offset = m.offset; a.awaitingAck = false; progress();
         if (!paused) pump();
       } else if (m.type === 'block' && a.role === 'receiver') {
         if (!validBlock(m) || a.block || m.index !== a.received ||
@@ -149,7 +160,8 @@ export function createTransferManager(emit = () => {}) {
       return;
     }
     const a = active;
-    if (!a || a.role !== 'receiver' || !a.block || a.status === 'paused') return;
+    if (!a || a.role !== 'receiver') return;
+    if (!a.block) { cancel('Unexpected binary frame without block metadata'); return; }
     const chunk = raw instanceof ArrayBuffer ? raw : await raw.arrayBuffer();
     const b = a.block;
     if (!chunk.byteLength || chunk.byteLength > FRAME_SIZE || b.length + chunk.byteLength > b.expected) {
@@ -219,7 +231,7 @@ export function createTransferManager(emit = () => {}) {
     },
     disconnect() {
       if (active?.writer) active.writer.abort().catch(() => {});
-      channel = null; active = null; queue = []; incoming = null; paused = false; pumping = false;
+      clearAckTimer(); channel = null; active = null; queue = []; incoming = null; paused = false; pumping = false;
     },
     getState() { return { active: active && { id: active.id, name: active.name, status: active.status }, waiting: !!incoming, queued: queue.length }; }
   };

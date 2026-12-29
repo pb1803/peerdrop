@@ -8,6 +8,12 @@ import { WebSocketServer, WebSocket } from 'ws';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL = 30 * 60 * 1000;
 const MAX_MESSAGE = 32 * 1024;
+const MAX_CONNECTIONS = 1500;
+const MAX_NEW_CONNECTIONS_PER_MINUTE = 45;
+const MAX_ROOM_ATTEMPTS_PER_MINUTE = 35;
+const MAX_SDP_BYTES = 24000;
+const MAX_ICE_BYTES = 3000;
+const SECURE_HEADERS = { 'Cross-Origin-Opener-Policy':'same-origin', 'X-DNS-Prefetch-Control':'off' };
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
 const contentTypes = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8',
   '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon',
@@ -38,15 +44,33 @@ export function iceConfiguration(now = Date.now(), env = process.env) {
 const send = (ws, body) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(body)); };
 export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGIN || '', serveStatic = true } = {}) {
   const rooms = new Map();
+  const ipCounters = new Map();
+  const counters = { connections:0, rejectedConnections:0, rejectedSignals:0, roomsCreated:0, roomsJoined:0, roomMisses:0 };
+  function ipLimit(ip, category, maximum, now=Date.now()) {
+    // The remote address is provided by the actual TCP connection; never trust client X-Forwarded-For.
+    const key = ip + ':' + category;
+    const state = ipCounters.get(key);
+    if (!state || now - state.since >= 60_000) { ipCounters.set(key,{since:now,count:1}); return true; }
+    state.count++;
+    return state.count <= maximum;
+  }
+  function log(event, properties={}) {
+    // Never log IPs, session codes, peer IDs, SDP, ICE candidates, or file metadata.
+    if (process.env.NODE_ENV === 'test') return;
+    console.log(JSON.stringify({at:new Date().toISOString(),service:'peerdrop',event,...properties}));
+  }
   const server = http.createServer(async (req, res) => {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    for(const [key,value] of Object.entries(SECURE_HEADERS)) res.setHeader(key,value);
+    if (pathname === '/ready') { res.setHeader('Cache-Control','no-store'); res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({ready:true,protocolVersion:2,turnConfigured:iceConfiguration().turnConfigured})); return; }
     if (pathname === '/health') {
       res.setHeader('Content-Type','application/json');
-      res.end(JSON.stringify({ status:'ok', activeRooms:rooms.size }));
+      res.setHeader('Cache-Control','no-store');
+      res.end(JSON.stringify({ status:'ok', activeRooms:rooms.size, peers:wss.clients.size, uptimeSeconds:Math.floor(process.uptime()), counters }));
       return;
     }
     if (pathname === '/api/ice-config') {
@@ -87,12 +111,15 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
   }
   server.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;
-    if (pathname !== '/ws' || !allowedOrigin(req, publicOrigin)) {
+    const remoteIp = req.socket.remoteAddress || 'unknown';
+    if (pathname !== '/ws' || !allowedOrigin(req, publicOrigin) || wss.clients.size >= MAX_CONNECTIONS || !ipLimit(remoteIp,'connections',MAX_NEW_CONNECTIONS_PER_MINUTE)) {
+      counters.rejectedConnections++;
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return;
     }
-    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws));
+    wss.handleUpgrade(req, socket, head, ws => { ws.remoteIp = remoteIp; wss.emit('connection', ws); });
   });
   wss.on('connection', ws => {
+    counters.connections++;
     ws.id = randomUUID(); ws.room = null; ws.messages = 0; ws.joins = 0; ws.windowStart = Date.now(); ws.alive = true;
     ws.on('pong', () => { ws.alive = true; });
     send(ws, { type:'hello', id:ws.id, protocolVersion:2 });
@@ -100,25 +127,25 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
       if (binary) return;
       const now = Date.now();
       if (now - ws.windowStart > 60000) { ws.windowStart = now; ws.messages = 0; ws.joins = 0; }
-      if (++ws.messages > 240) { ws.close(1008, 'Message rate exceeded'); return; }
+      if (++ws.messages > 240) { counters.rejectedSignals++; ws.close(1008, 'Message rate exceeded'); return; }
       let msg; try { msg = JSON.parse(raw.toString()); } catch { send(ws,{type:'error',message:'Malformed signal'}); return; }
       if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
       if (msg.type === 'create') {
-        if (++ws.joins > 12) { send(ws,{type:'error',message:'Room request limit reached'}); return; }
+        if (++ws.joins > 12 || !ipLimit(ws.remoteIp,'rooms',MAX_ROOM_ATTEMPTS_PER_MINUTE)) { counters.rejectedSignals++; send(ws,{type:'error',message:'Room request limit reached'}); return; }
         leave(ws);
         let code; do { code = roomCode(); } while (rooms.has(code));
         rooms.set(code,{ created:now, peers:new Set([ws]) }); ws.room = code;
-        send(ws,{type:'created',code}); return;
+        counters.roomsCreated++; send(ws,{type:'created',code}); return;
       }
       if (msg.type === 'join') {
-        if (++ws.joins > 12) { send(ws,{type:'error',message:'Too many room attempts. Try again in a minute.'}); return; }
+        if (++ws.joins > 12 || !ipLimit(ws.remoteIp,'rooms',MAX_ROOM_ATTEMPTS_PER_MINUTE)) { counters.rejectedSignals++; send(ws,{type:'error',message:'Too many room attempts. Try again in a minute.'}); return; }
         if (!safeCode(msg.code)) { send(ws,{type:'error',message:'Invalid room code'}); return; }
         const room = rooms.get(msg.code);
-        if (!room || now - room.created > ROOM_TTL) { send(ws,{type:'error',message:'Room not found or expired'}); return; }
+        if (!room || now - room.created > ROOM_TTL) { counters.roomMisses++; send(ws,{type:'error',message:'Room not found or expired'}); return; }
         if (room.peers.size >= 2 && !room.peers.has(ws)) { send(ws,{type:'error',message:'Room is full'}); return; }
         if (ws.room === msg.code) return;
         leave(ws); room.peers.add(ws); ws.room = msg.code;
-        send(ws,{type:'joined',code:msg.code});
+        counters.roomsJoined++; send(ws,{type:'joined',code:msg.code});
         for (const other of room.peers) if (other !== ws) {
           send(other,{type:'peer-ready',initiator:true});
           send(ws,{type:'peer-ready',initiator:false});
@@ -130,8 +157,12 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
         const room = rooms.get(ws.room); if (!room || room.peers.size !== 2) return;
         const data = msg.data;
         if (!data || typeof data !== 'object') return;
-        if (msg.type === 'ice' && typeof data.candidate !== 'string') return;
-        if ((msg.type === 'offer' || msg.type === 'answer') && typeof data.sdp !== 'string') return;
+        if (msg.type === 'ice' && (typeof data.candidate !== 'string' || data.candidate.length > MAX_ICE_BYTES || !Number.isInteger(data.sdpMLineIndex) && data.sdpMLineIndex != null)) { counters.rejectedSignals++; return; }
+        if ((msg.type === 'offer' || msg.type === 'answer') && (typeof data.sdp !== 'string' || data.sdp.length > MAX_SDP_BYTES || data.type !== msg.type)) { counters.rejectedSignals++; return; }
+        const peers=[...room.peers];
+        // Enforce the initiator/answerer roles established on join.
+        if (msg.type === 'offer' && ws !== peers[0]) { counters.rejectedSignals++; return; }
+        if (msg.type === 'answer' && ws !== peers[1]) { counters.rejectedSignals++; return; }
         for (const peer of room.peers) if (peer !== ws) send(peer,{type:msg.type,data});
       }
     });
@@ -144,6 +175,7 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
       for (const peer of room.peers) { peer.room = null; send(peer,{type:'error',message:'Room expired. Create a new room.'}); send(peer,{type:'peer-left'}); }
       rooms.delete(code);
     }
+    for (const [key,value] of ipCounters) if(now-value.since > 120000) ipCounters.delete(key);
     for (const ws of wss.clients) {
       if (!ws.alive) { ws.terminate(); continue; }
       ws.alive = false; ws.ping();

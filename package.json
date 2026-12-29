@@ -1,6 +1,6 @@
 {
   "name": "peerdrop",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Peer-to-peer encrypted browser file transfer with measured network diagnostics",
@@ -9,7 +9,9 @@
     "build": "vite build",
     "start": "node server/index.js",
     "test": "node --test tests/*.test.js",
-    "check": "npm run test && npm run build"
+    "check": "npm run test && npm run build",
+    "test:coverage": "node --test --experimental-test-coverage tests/*.test.js",
+    "benchmark": "node scripts/benchmark.mjs"
   },
   "engines": {
     "node": ">=20"
