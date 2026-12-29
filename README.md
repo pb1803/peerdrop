@@ -1,4 +1,4 @@
-# PeerDrop
+# PeerDrop — Verified P2P Transfers
 
 [![CI](https://github.com/pb1803/peerdrop/actions/workflows/ci.yml/badge.svg)](https://github.com/pb1803/peerdrop/actions)
 
@@ -8,6 +8,9 @@ PeerDrop transfers files between two browser devices using encrypted WebRTC Data
 The Node.js WebSocket signaling server does not receive file bytes.
 
 ## What you can do
+- Open **How it works** from the header to explore the interactive system architecture and protocol lifecycle
+- Enable **Adaptive window (1–8 blocks)** or **Stop-and-wait (1 block)** in Network X-Ray and compare measured sender throughput for a real file
+- Share a folder as a locally generated ZIP (nested paths preserved, 50 MiB input cap); the receiver extracts it after download
 - Pair devices using a room link, short code or QR code
 - Send multiple files sequentially with acceptance required by recipient
 - Transfer using bounded 256 KiB SHA-256 verified blocks and 16 KiB WebRTC frames

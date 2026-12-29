@@ -39,6 +39,9 @@ function App() {
   const [showArchitecture,setShowArchitecture] = useState(()=>location.pathname === '/how-it-works');
   const [folderBusy,setFolderBusy] = useState(false);
   const [windowMode,setWindowMode] = useState('adaptive');
+  const [benchmarks,setBenchmarks] = useState(()=>saved('peerdrop:benchmarks-v1',{}));
+  const trialRef=useRef(null);
+  useEffect(()=>{localStorage.setItem('peerdrop:benchmarks-v1',JSON.stringify(benchmarks))},[benchmarks]);
   const [showQR, setShowQR] = useState(true);
   const [hoverDrop, setHoverDrop] = useState(false);
   const [busySaving, setBusySaving] = useState(false);
@@ -52,11 +55,18 @@ function App() {
     if (result.kind === 'incoming') { setIncoming(result); setActivity(null); }
     if (result.kind === 'queue') setQueue(result.entries);
     if (result.kind === 'offer-sent') {
+      trialRef.current={id:result.id,start:performance.now(),mode:transfer.current.getState().mode,size:result.size};
       setActivity({ ...result, role: 'sender', status: 'awaiting', percent: 0, speed: 0, offset: 0 });
       setQueue(q => q.slice(1));
     }
     if (result.kind === 'progress') setActivity(result);
     if (result.kind === 'complete') {
+      if(result.role==='sender' && trialRef.current?.id===result.id) {
+        const trial=trialRef.current;
+        const seconds=Math.max(.001,(performance.now()-trial.start)/1000);
+        setBenchmarks(previous=>({...previous,[trial.mode]:{seconds,bytes:trial.size,rate:Math.round(trial.size/seconds),at:new Date().toISOString()}}));
+        trialRef.current=null;
+      }
       setActivity(old => old?.id === result.id ? { ...old, status: 'complete', percent: 100 } : old);
       setIncoming(null);
       setHistoryItems(prev => [{ id: result.id, name: result.name, size: result.size, role: result.role,
@@ -351,6 +361,7 @@ function App() {
             {view === 'network' && <>
               <div className="v2-content-title"><div><span className="pane-label">NETWORK DIAGNOSTICS</span><h2>Network X-Ray</h2><p>Real ICE connection statistics from your browser.</p></div><Activity size={25}/></div>
               <div className="how-benchmark"><div><strong>Transfer scheduling mode</strong><small>Compare stop-and-wait against adaptive pipelining on the same devices and file.</small></div><select aria-label="Transfer scheduling mode" value={windowMode} onChange={e=>setWindowMode(e.target.value)}><option value="adaptive">Adaptive window (1–8 blocks)</option><option value="stop-and-wait">Stop-and-wait (1 block)</option></select><div className="how-current-stats"><span>Current window <b>{activity?.window??'—'}</b></span><span>In flight <b>{activity?.inflight??'—'}</b></span><span>Verified rate <b>{activity?.speed?bytes(activity.speed)+'/s':'—'}</b></span></div></div>
+              <div className="how-compare"><h3>Real transfer comparison</h3><p>Run the same file once in each mode on the same network. These are locally measured sender-side timings, not simulated benchmark scores.</p><div className="how-compare-grid">{['stop-and-wait','adaptive'].map(mode=><div key={mode}><small>{mode==='adaptive'?'Adaptive (1–8 blocks)':'Stop-and-wait (1 block)'}</small><strong>{benchmarks[mode]?bytes(benchmarks[mode].rate)+'/s':'No run recorded'}</strong><span>{benchmarks[mode]?bytes(benchmarks[mode].bytes)+' in '+benchmarks[mode].seconds.toFixed(2)+'s':'Complete a file transfer to measure'}</span></div>)}</div>{benchmarks['stop-and-wait']&&benchmarks.adaptive&&<p>Observed speed ratio: {(benchmarks.adaptive.rate/Math.max(1,benchmarks['stop-and-wait'].rate)).toFixed(2)}×. Results vary with file size and network.</p>}</div>
               <div className="v2-metrics">
                 <div><small>Connection path</small><strong>{diagnostics?.route || 'Not connected'}</strong></div>
                 <div><small>Transport</small><strong>{diagnostics?.protocol || '—'}</strong></div>

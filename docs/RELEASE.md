@@ -37,3 +37,11 @@ Use Render's existing deployment history to redeploy last known-good commit
 - Recovering sender file access and receiver bytes across browser reloads.
 - Cryptographic peer-identity verification (room codes alone are bearer credentials).
 - Independent security audit and sustained performance telemetry.
+
+## v2.3 engineering improvements (candidate)
+- Adaptive 1–8 in-flight verified-block application scheduling, versus selectable stop-and-wait. SCTP itself remains the transport reliability implementation.
+- Live benchmark comparison based on real sender-side transfer timings on the same pair of browsers; no measured speedup may be claimed before reproducible runs on the same file and network.
+- Locally assembled ZIP for folder selection; preserves nested relative paths but currently limited to 50 MiB of input and requires browser directory-picker support. Folder contents never pass through signaling.
+- Interactive architecture guide at `/how-it-works` with clickable step-through and protocol tab.
+- Transient reconnect recovery still requires both tabs to remain open. Browser-refresh persistent recovery is not production ready.
+- TURN infrastructure remains external and unprovisioned; iOS/Android physical browser matrix remains unverified.
