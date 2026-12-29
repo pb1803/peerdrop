@@ -132,7 +132,8 @@ export function createTransferManager(emit = () => {}, options = {}) {
          a.inflight.size<a.window && (a.nextOffset<a.size || a.inflight.size===0)) queueMicrotask(()=>pump());
     }
   }
-  async function consume(raw) {
+  async function consume(raw, epoch = channelGeneration) {
+    if(epoch!==channelGeneration) return;
     let m;
     if (typeof raw === 'string') {
       try { m = JSON.parse(raw); } catch { return; }
@@ -144,7 +145,9 @@ export function createTransferManager(emit = () => {}, options = {}) {
           // Retransmit once to support channels that open before the other peer attaches listeners.
           control({type:'pairing-hello',nonce:localPairingNonce});
         }
-        notify('pairing-code',{code:await pairingCode(localPairingNonce,m.nonce)});
+        const code=await pairingCode(localPairingNonce,m.nonce);
+        if(epoch!==channelGeneration) return;
+        notify('pairing-code',{code});
         return;
       }
       if (m.type === 'file-offer') {
@@ -168,6 +171,7 @@ export function createTransferManager(emit = () => {}, options = {}) {
         a.status = 'sending'; a.startedAt = nowMs(); notify('accepted', { id: a.id, offset }); progress(); pump();
       } else if (m.type === 'decline' || m.type === 'cancel') {
         if (a.role === 'receiver' && a.writer) await a.writer.abort().catch(() => {});
+        if(epoch!==channelGeneration) return;
         notify('cancelled', { id: a.id, message: m.type === 'decline' ? 'Recipient declined' : 'Transfer cancelled' });
         clearActive(); offerNext();
       } else if (m.type === 'pause' && a.role === 'receiver') {
@@ -194,8 +198,10 @@ export function createTransferManager(emit = () => {}, options = {}) {
       } else if (m.type === 'done' && a.role === 'receiver') {
         if (a.block || a.received !== a.size) { cancel('Incomplete transfer'); return; }
         try {
+          if(epoch!==channelGeneration) return;
           if (a.writer) await a.writer.close();
-          else {
+          if(epoch!==channelGeneration) return;
+          if (!a.writer) {
             const blob = new Blob(a.chunks);
             const url = URL.createObjectURL(blob);
             const anchor = document.createElement('a'); anchor.href = url; anchor.download = a.name;
@@ -216,6 +222,7 @@ export function createTransferManager(emit = () => {}, options = {}) {
     if (!a || a.role !== 'receiver') return;
     if (!a.block) { cancel('Unexpected binary frame without block metadata'); return; }
     const chunk = raw instanceof ArrayBuffer ? raw : await raw.arrayBuffer();
+    if(epoch!==channelGeneration || active!==a || !a.block) return;
     const b = a.block;
     if (!chunk.byteLength || chunk.byteLength > FRAME_SIZE || b.length + chunk.byteLength > b.expected) {
       cancel('Unexpected binary payload'); return;
@@ -223,10 +230,13 @@ export function createTransferManager(emit = () => {}, options = {}) {
     b.chunks.push(chunk); b.length += chunk.byteLength;
     if (b.length === b.expected) {
       const buffer = await new Blob(b.chunks).arrayBuffer();
-      if (await hashBuffer(buffer) !== b.hash) { cancel('File integrity check failed'); return; }
+      const digest=await hashBuffer(buffer);
+      if(epoch!==channelGeneration || active!==a || a.block!==b) return;
+      if (digest !== b.hash) { cancel('File integrity check failed'); return; }
       try {
         if (a.writer) await a.writer.write(buffer);
         else a.chunks.push(buffer);
+        if(epoch!==channelGeneration || active!==a || a.block!==b) return;
         a.received += b.expected; a.block = null;
         control({ type: 'ack', id: a.id, offset: a.received });
         progress();
@@ -262,7 +272,7 @@ export function createTransferManager(emit = () => {}, options = {}) {
         notify('connected'); offerNext();
       };
       ch.binaryType = 'arraybuffer';
-      ch.onmessage = ev => { if (generation !== channelGeneration) return; receivingChain = receivingChain.then(() => consume(ev.data)).catch(e => notify('error', { message: e.message })); };
+      ch.onmessage = ev => { if (generation !== channelGeneration) return; receivingChain = receivingChain.then(() => consume(ev.data,generation)).catch(e => {if(generation===channelGeneration)notify('error', { message: e.message })}); };
       ch.onopen = () => { if(generation === channelGeneration) reoffer(); };
       ch.onclose = () => {
         if(generation !== channelGeneration) return;
