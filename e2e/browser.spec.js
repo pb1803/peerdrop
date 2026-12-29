@@ -15,8 +15,8 @@ test('landing screen and cross-tab QR invitation workflow',async({browser})=>{
     await pageB.goto('/?room='+code);
     await pageB.locator('#joinCode').fill(code);
     await pageB.getByRole('button',{name:'Join room'}).click();
-    await expect(pageA.getByText('Securely connected')).toBeVisible({timeout:25000});
-    await expect(pageB.getByText('Securely connected')).toBeVisible({timeout:25000});
+    await expect(pageA.locator('.v2-status.connected')).toBeVisible({timeout:25000});
+    await expect(pageB.locator('.v2-status.connected')).toBeVisible({timeout:25000});
     await pageA.getByRole('button',{name:/network x-ray/i}).click();
     await expect(pageA.getByText('Connection path')).toBeVisible();
   }finally{await a.close();await b.close();}
@@ -36,8 +36,8 @@ test('transfer small file over real browser WebRTC DataChannel',async({browser})
     const code=(await sender.locator('.v2-code').innerText()).trim();
     await receiver.locator('#joinCode').fill(code);
     await receiver.getByRole('button',{name:'Join room'}).click();
-    await expect(sender.getByText('Securely connected')).toBeVisible({timeout:25000});
-    await expect(receiver.getByText('Securely connected')).toBeVisible({timeout:25000});
+    await expect(sender.locator('.v2-status.connected')).toBeVisible({timeout:25000});
+    await expect(receiver.locator('.v2-status.connected')).toBeVisible({timeout:25000});
     await sender.locator('input[type=file]').setInputFiles({name:'hello.txt',mimeType:'text/plain',buffer:Buffer.from('PeerDrop end-to-end browser transfer test')});
     await expect(receiver.getByText('Incoming file')).toBeVisible({timeout:10000});
     const downloadPromise=receiver.waitForEvent('download',{timeout:25000});
