@@ -5,7 +5,7 @@ import {
   Activity, ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown,
   CircleHelp, Clipboard, Copy, Download, FileArchive, FileImage, FileText,
   Files, FolderOpen, Gauge, Globe2, HardDrive, Info, Link2, LockKeyhole,
-  Menu, Monitor, Moon, Pause, Play, Plus, RefreshCw, Send, Settings2,
+  Menu, Monitor, Moon, Network, Pause, Play, Plus, RefreshCw, Send, Settings2,
   ShieldCheck, Smartphone, Sun, UploadCloud, Wifi, WifiOff, X
 } from 'lucide-react';
 import { bytes, createTransferManager, MAX_FILE_SIZE, MEMORY_LIMIT } from './transfer-v2.js';
