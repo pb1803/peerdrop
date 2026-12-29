@@ -47,3 +47,17 @@ test('transfer small file over real browser WebRTC DataChannel',async({browser})
     await expect(sender.getByText('Verified & complete')).toBeVisible({timeout:10000});
   }finally{await a.close();await b.close();}
 });
+
+test('architecture explainer opens from homepage and advances through the system flow',async({page})=>{
+  await page.goto('/');
+  await page.getByRole('button',{name:/How it works/i}).click();
+  await expect(page).toHaveURL(/\/how-it-works$/);
+  await expect(page.getByText('Interactive network architecture')).toBeVisible();
+  await expect(page.getByText('Create & join')).toBeVisible();
+  await page.getByRole('button',{name:'Next stage'}).click();
+  await expect(page.getByText('Negotiate a route')).toBeVisible();
+  await page.getByRole('tab',{name:/Transfer protocol/i}).click();
+  await expect(page.getByText('Window scheduler')).toBeVisible();
+  await page.getByRole('button',{name:/Back to PeerDrop/i}).click();
+  await expect(page.getByRole('button',{name:/Create a new room/i})).toBeVisible();
+});
