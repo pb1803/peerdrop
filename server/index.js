@@ -47,9 +47,11 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
   const rooms = new Map();
   const ipCounters = new Map();
   let redis=null,redisReady=false;
+  const redisKeySecret=process.env.REDIS_KEY_SECRET||randomUUID();
   const groupSignaling=createGroupSignaling({publish:async(code,peers,ttl)=>{
     if(!redisReady||!redis||!code)return;
-    const key='peerdrop:group:'+code;
+    // Keep short invite codes out of Redis key names; Redis holds opaque presence IDs only.
+    const key='peerdrop:group:'+createHmac('sha256',redisKeySecret).update(code).digest('hex').slice(0,24);
     if(peers===0) await redis.del(key);
     else await redis.set(key,JSON.stringify({peers,instance:process.env.RENDER_INSTANCE_ID||'local'}),{EX:Math.min(1800,Math.max(1,ttl))});
   }});

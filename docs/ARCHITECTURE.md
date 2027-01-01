@@ -53,7 +53,9 @@ receive the currently shared file. Users should only invite trusted recipients.
   so a refresh can recover already-verified chunks if at least one complete or
   partial seeder still provides missing pieces in the group. Source files may also
   be stored by the browser for re-seeding, subject to IndexedDB quota/eviction.
-- Cache target: 96 MiB, maximum age seven days, best-effort cleanup. The browser
+- Cache target: 96 MiB for chunks, at most three saved source blobs, maximum age seven
+  days, best-effort cleanup. Users can clear this data in the group-sharing page.
+  The browser
   may evict local storage at any time; this is not durable server storage.
 - Group mode limits files to 24 MiB and groups to five members. The legacy two-device
   path retains its existing 2 GiB declared limit with platform-specific constraints.
@@ -62,9 +64,10 @@ receive the currently shared file. Users should only invite trusted recipients.
 
 ## Redis and deployment
 
-`REDIS_URL` enables a Redis client to mirror ephemeral group presence into keys
-`peerdrop:group:<code>` with TTL. It is optional, absent on the current Render
-service, and never receives file bytes, filenames, SDP, ICE, hashes or room secrets.
+`REDIS_URL` enables a Redis client to mirror ephemeral group presence into HMAC-derived opaque group keys with TTL. The room code never appears in a Redis key.
+It is optional, absent on the current Render service, and never receives file bytes,
+filenames, SDP, ICE or chunk hashes. An optional `REDIS_KEY_SECRET` keeps key identities
+stable across service restarts.
 
 **The Redis presence mirroring does not yet enable multi-instance room routing.**
 The actual WebSockets and signaling membership remain local to the existing single

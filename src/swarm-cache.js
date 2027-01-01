@@ -49,6 +49,15 @@ export async function loadPiece(hash){
 export async function saveFileRecord(manifest,file){
  if(!manifest||!Array.isArray(manifest.hashes)||manifest.size>MAX_SWARM_FILE)throw Error('Unsafe manifest');
  await operation('files','readwrite',s=>s.put({id:manifest.id,manifest,blob:file||null,at:Date.now()}));
+ // Avoid unbounded local accumulation of saved source File blobs.
+ const records=await operation('files','readonly',s=>s.getAll());
+ const candidates=records.filter(r=>r.blob).sort((a,b)=>b.at-a.at);
+ let savedBytes=0;
+ for(let i=0;i<candidates.length;i++) {
+  const item=candidates[i];savedBytes+=item.blob.size;
+  if(i>=3 || savedBytes>72*1024*1024 || Date.now()-item.at>CACHE_TTL)
+   await operation('files','readwrite',s=>s.delete(item.id));
+ }
 }
 export async function getFileRecord(id){
  if(!/^[a-f0-9]{64}$/.test(id))return null;
@@ -75,5 +84,16 @@ export async function pruneCache(){
   }
   for(const key of discard)await operation('pieces','readwrite',s=>s.delete(key));
   return {retainedBytes:total,pruned:discard.length};
+ }finally{db.close()}
+}
+
+export async function clearCache(){
+ const db=await openCache();
+ try{
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction(['pieces','files'],'readwrite');
+   tx.objectStore('pieces').clear();tx.objectStore('files').clear();
+   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Cache purge cancelled'));
+  });
  }finally{db.close()}
 }

@@ -69,6 +69,7 @@ test('three real browser clients exchange verified swarm chunks and resume local
   await host.goto('/group');
   await expect(host.getByRole('button',{name:'Create group'})).toBeEnabled();
   await host.getByRole('button',{name:'Create group'}).click();
+  await expect(host.locator('.group-pane').first().locator('h2')).toHaveText(/^[A-HJ-NP-Z2-9]{6}$/);
   const code=(await host.locator('.group-pane').first().locator('h2').innerText()).trim();
   expect(code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
   await Promise.all([b.goto('/group?code='+code),c.goto('/group?code='+code)]);

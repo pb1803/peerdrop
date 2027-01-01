@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowLeft,ArrowRight,Copy,Download,Files,Globe2,HardDrive,Network,Plus,RefreshCw,ShieldCheck,Smartphone,Users,Wifi} from 'lucide-react';
-import {createSwarmEngine,MAX_SWARM_FILE} from './swarm-engine.js';
-import {listFileRecords} from './swarm-cache.js';
+import {createSwarmEngine} from './swarm-engine.js';
+import {listFileRecords,clearCache} from './swarm-cache.js';
 import './group-share.css';
 const formatSize=n=>n<1024?n+' B':n<1024*1024?(n/1024).toFixed(1)+' KiB':(n/1024/1024).toFixed(1)+' MiB';
 const normalize=x=>typeof x==='string'?x.trim().toUpperCase():'';
@@ -108,6 +108,11 @@ export default function GroupShare({onBack}){
    listFileRecords().then(setRecords).catch(()=>{});
   }catch(e){setNotice(e.message)}finally{setBusy(false)}
  };
+ const purge=async()=>{
+  if(!window.confirm('Delete all locally cached group file chunks and saved sources from this browser?'))return;
+  try{await clearCache();setRecords([]);setNotice('Local chunk and source-file cache cleared. Current in-memory transfer is unaffected.');}
+  catch(e){setNotice('Unable to clear the local cache: '+e.message)}
+ };
  const restore=async(id)=>{setBusy(true);try{await engine.current.restore(id);setNotice('Resumed seeding previously stored file.')}catch(e){setNotice(e.message)}finally{setBusy(false)}};
  const save=async()=>{
   try{const blob=download?.blob||await engine.current.download();const name=download?.name||progress?.manifest?.name||'shared-file';
@@ -125,6 +130,7 @@ export default function GroupShare({onBack}){
     <div className="group-icon"><Files/></div><h2>Share a file</h2><p>24 MiB limit in group mode. SHA-256 verifies each 64 KiB chunk and the whole file.</p>
     <label className={'group-primary group-upload '+(!code||busy?'group-disabled':'')}><input type="file" disabled={!code||busy} onChange={e=>{seed(e.target.files?.[0]);e.target.value=''}}/>{busy?'Preparing verified chunks…':'Select a file to distribute'}<ArrowRight size={16}/></label>
     {records.filter(r=>r.canSeed).slice(0,4).map(r=><button key={r.id} className="group-restore" disabled={!code||busy} onClick={()=>restore(r.id)}><RefreshCw size={13}/> Re-share cached source: {r.name} ({formatSize(r.size)})</button>)}
+    <button className="group-restore" onClick={purge}>Clear local chunk and source cache</button>
    </div>
    <div className="group-pane"><div className="group-icon"><HardDrive/></div><h2>Verified file</h2>
     {progress?.manifest?<><strong>{progress.manifest.name}</strong><p>{formatSize(progress.manifest.size)} · {percentage}% complete · {progress.received} / {progress.total} chunks</p><div className="group-progress"><span style={{width:percentage+'%'}}/></div><p>{formatSize(progress.reusedBytes||0)} reused from local verified cache</p>
