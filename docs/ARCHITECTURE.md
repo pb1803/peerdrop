@@ -1,60 +1,83 @@
-# PeerDrop technical architecture (v2.1)
+# PeerDrop v2.4 — WebRTC and browser-distributed chunk sharing
 
-## Trust boundaries
+## Two paths; no regression to legacy two-device mode
 
-```mermaid
-flowchart LR
-    A[Sender browser] <-->|WebSocket: SDP / ICE only| S[Node.js signaling server]
-    B[Receiver browser] <-->|WebSocket: SDP / ICE only| S
-    A <-->|WebRTC SCTP / DTLS file blocks| B
-    A -.->|ICE candidate discovery| STUN[STUN service]
-    B -.->|ICE candidate discovery| STUN
-    A -.->|Optional encrypted relay| TURN[External TURN server]
-    B -.->|Optional encrypted relay| TURN
-```
+**Direct session (original):** Two participants, code/QR, 256 KiB verified streaming blocks,
+adaptive application-layer window, WebRTC SCTP/DTLS. Can resume when both browser tabs stay open.
 
-The signaling server keeps at most 2 peers per room, in memory, and does not see file bytes. It cannot assert a peer's human identity. Possession of an invite is currently sufficient to join.
-
-## Signaling room state machine
+**Group swarm (new):** Up to five devices in a temporary group, independent WebRTC DataChannels
+between group members, 64 KiB SHA-256 content-addressed pieces and a full-file SHA-256.
+The source offers a bounded manifest; every peer announces which verified pieces it owns
+and requests missing pieces from any connected available source. Verified receivers
+can seed pieces to later group members; this is a genuine multi-source distributed exchange,
+but **not a global BitTorrent network, WAN DHT or guaranteed availability after every seeder disconnects**.
 
 ```mermaid
-stateDiagram-v2
-    [*] --> RoomCreated: create
-    RoomCreated --> Negotiating: second peer joins
-    Negotiating --> Connected: ICE / DTLS ready
-    Connected --> RoomCreated: peer leaves
-    Connected --> Negotiating: ICE restart
-    RoomCreated --> Expired: TTL 30 minutes
-    Negotiating --> Expired: TTL 30 minutes
-    Connected --> Expired: TTL 30 minutes
-    Expired --> [*]
+flowchart TB
+    S[Node.js + Render signaling] <-. WSS SDP ICE .-> A[Peer A - source]
+    S <-. WSS SDP ICE .-> B[Peer B - recipient/seeder]
+    S <-. WSS SDP ICE .-> C[Peer C - recipient]
+    A <-->|Encrypted WebRTC chunks| B
+    A <-->|Encrypted WebRTC chunks| C
+    B <-->|Encrypted WebRTC chunks| C
+    A --> IA[(IndexedDB verified chunk cache)]
+    B --> IB[(IndexedDB verified chunk cache)]
+    C --> IC[(IndexedDB verified chunk cache)]
+    S -.-> R[(Optional Redis group-presence TTL)]
 ```
 
-A join is limited to 2 peers. Wrong-role SDP is dropped. ICE candidates are size-limited. Network transport failures may require a new room.
+No actual file content is forwarded or stored by Node.js, Redis or Render. Room membership
+is an unverified bearer credential: anyone with a code can join a non-full group and
+receive the currently shared file. Users should only invite trusted recipients.
 
-## File transfer flow
+## Wire protocol (group mode)
 
-```mermaid
-sequenceDiagram
-    participant A as Sender
-    participant B as Receiver
-    A->>B: file-offer (id, name, size)
-    B->>A: accept or decline
-    loop Each 256 KiB block
-        A->>B: block (offset, size, SHA-256 digest)
-        A->>B: 16 KiB binary frames with backpressure
-        B->>B: Verify block hash and persist bytes
-        B->>A: ack (next verified offset)
-    end
-    A->>B: done
-    B->>B: Close filesystem writer
-    B->>A: verified
-```
+- `group-create`, `group-join`, `group-leave` on WSS, `group-signal` targeted by peer ID.
+- SDP and ICE forwarded to the correct room peer, with size and type restrictions.
+- Mesh WebRTC DataChannels use ordered SCTP/DTLS transport; each sender serializes
+  one piece's metadata and 16 KiB binary frames per connection.
+- `manifest-start`, `manifest-hashes` (32 hashes at a time), `manifest-end` partition
+  large control metadata into safe frames; SHA-256 full-file digest is manifest ID.
+- `have` advertises available verified piece offsets. `want` requests missing pieces
+  from an available source, prioritizing underloaded peers.
+- `piece` announces the index, hash and binary length followed by 16 KiB frames.
+- Receivers validate both per-piece and assembled full-file SHA-256 values.
+- Missing requests are retried after a timeout or a peer disconnect, using another
+  available peer. UDP/packet retransmission remains WebRTC/SCTP's responsibility.
 
-**Safety properties:** Sender does not advance before a block acknowledgement; receiver checks block hashes and exact file length; in-memory download capped at 100 MiB, larger files require browser File System Access API. SHA-256 checks accidental or in-transit corruption, not the sender's identity.
+## Persistent resume, deduplication, and limits
 
-**Limitations:** No persistent resume between browsers/reloads; no cryptographic peer authentication; TURN must be provisioned independently; file expiry may interrupt long sessions; WebRTC requires browser APIs and an appropriate security context.
+- Group chunks are cached on the **recipient's own browser** in IndexedDB, keyed
+  by SHA-256 digest, not file name. Cached entries are checked before reuse.
+- A rejoining browser receives the same manifest and only requests missing pieces,
+  so a refresh can recover already-verified chunks if at least one complete or
+  partial seeder still provides missing pieces in the group. Source files may also
+  be stored by the browser for re-seeding, subject to IndexedDB quota/eviction.
+- Cache target: 96 MiB, maximum age seven days, best-effort cleanup. The browser
+  may evict local storage at any time; this is not durable server storage.
+- Group mode limits files to 24 MiB and groups to five members. The legacy two-device
+  path retains its existing 2 GiB declared limit with platform-specific constraints.
+- Only one active group file manifest at a time. New file offers while one is in
+  progress are intentionally ignored, to prevent corrupt mixed streams.
 
-## Scaling discussion
+## Redis and deployment
 
-One Render process is appropriate for the present scope. Rooms are process-local and rely on both WebSocket connections landing on the same instance. Multi-instance deployment requires shared presence/room membership and distributed signaling with coordination; Redis is not provisioned simply for resume-bullet claims.
+`REDIS_URL` enables a Redis client to mirror ephemeral group presence into keys
+`peerdrop:group:<code>` with TTL. It is optional, absent on the current Render
+service, and never receives file bytes, filenames, SDP, ICE, hashes or room secrets.
+
+**The Redis presence mirroring does not yet enable multi-instance room routing.**
+The actual WebSockets and signaling membership remain local to the existing single
+Node.js instance. Never scale the Node.js app horizontally without adding sticky
+routing or a real cross-instance membership/message broker.
+
+`TURN_URLS` + `TURN_SHARED_SECRET` remain optional for an externally provisioned
+TURN relay. No TURN relay is bundled or provisioned by this application.
+
+## Test approach
+
+Unit: group capacity, signaling target isolation, hash validation, distributed
+chunk replication and multi-source re-seeding (mock ordered DataChannels).
+Browser E2E: three Chromium contexts establish real WebRTC connections, share,
+download, refresh, and reuse verified cached pieces. Physical Android/iOS and
+restricted-WAN network tests remain necessary before a production-grade claim.

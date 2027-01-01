@@ -61,3 +61,30 @@ test('architecture explainer opens from homepage and advances through the system
   await page.getByRole('button',{name:/Back to PeerDrop/i}).click();
   await expect(page.getByRole('button',{name:/Create a new room/i})).toBeVisible();
 });
+
+test('three real browser clients exchange verified swarm chunks and resume local cache after reload',async({browser})=>{
+ const contexts=await Promise.all([0,1,2].map(()=>browser.newContext({acceptDownloads:true})));
+ try{
+  const [host,b,c]=await Promise.all(contexts.map(ctx=>ctx.newPage()));
+  await host.goto('/group');
+  await expect(host.getByRole('button',{name:'Create group'})).toBeEnabled();
+  await host.getByRole('button',{name:'Create group'}).click();
+  const code=(await host.locator('.group-pane').first().locator('h2').innerText()).trim();
+  expect(code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+  await Promise.all([b.goto('/group?code='+code),c.goto('/group?code='+code)]);
+  await expect(host.getByText('2 / 4')).toBeVisible({timeout:25000});
+  const bytes=Buffer.from('real WebRTC group transfer '.repeat(4000));
+  await host.locator('.group-upload input[type=file]').setInputFiles({name:'team-notes.txt',mimeType:'text/plain',buffer:bytes});
+  await expect(b.getByText('team-notes.txt')).toBeVisible({timeout:25000});
+  await expect(c.getByText('team-notes.txt')).toBeVisible({timeout:25000});
+  await expect(b.getByRole('button',{name:'Download verified file'})).toBeEnabled({timeout:25000});
+  await expect(c.getByRole('button',{name:'Download verified file'})).toBeEnabled({timeout:25000});
+  const downloadEvent=b.waitForEvent('download',{timeout:20000});
+  await b.getByRole('button',{name:'Download verified file'}).click();
+  const download=await downloadEvent;
+  expect(download.suggestedFilename()).toBe('team-notes.txt');
+  await b.reload();
+  await expect(b.getByRole('button',{name:'Download verified file'})).toBeEnabled({timeout:25000});
+  await expect(b.getByText(/reused from local verified cache/i)).toBeVisible();
+ }finally{await Promise.all(contexts.map(c=>c.close()))}
+});

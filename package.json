@@ -1,6 +1,6 @@
 {
   "name": "peerdrop",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "description": "Peer-to-peer encrypted browser file transfer with measured network diagnostics",
@@ -26,7 +26,8 @@
     "react-dom": "^18.3.1",
     "vite": "^6.0.5",
     "ws": "^8.18.0",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.2",
+    "redis": "^5.0.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1"

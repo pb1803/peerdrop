@@ -7,6 +7,21 @@
 PeerDrop transfers files between two browser devices using encrypted WebRTC DataChannels.
 The Node.js WebSocket signaling server does not receive file bytes.
 
+## New: distributed group sharing (v2.4)
+
+Choose **Group sharing** from the homepage to create/join a temporary group of
+up to five browsers. Files up to **24 MiB** are split into **64 KiB SHA-256 chunks**.
+Any peer holding a verified chunk can send it to another member over encrypted
+WebRTC. **IndexedDB** caches those chunks for deduplication and browser-reload
+recovery when a seeder remains available.
+
+Optional `REDIS_URL` mirrors TTL-based group presence; Redis is **not provisioned
+in the current Render deployment** and does not provide multi-instance signaling.
+The original two-device transfer remains unchanged.
+
+See [distributed architecture](docs/ARCHITECTURE.md) and the live interactive
+[How It Works guide](https://peerdrop-pb1803.onrender.com/how-it-works).
+
 ## What you can do
 - Open **How it works** from the header to explore the interactive system architecture and protocol lifecycle
 - Enable **Adaptive window (1–8 blocks)** or **Stop-and-wait (1 block)** in Network X-Ray and compare measured sender throughput for a real file

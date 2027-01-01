@@ -6,12 +6,13 @@ import {
   CircleHelp, Clipboard, Copy, Download, FileArchive, FileImage, FileText,
   Files, FolderOpen, Gauge, Globe2, HardDrive, Info, Link2, LockKeyhole,
   Menu, Monitor, Moon, Network, Pause, Play, Plus, RefreshCw, Send, Settings2,
-  ShieldCheck, Smartphone, Sun, UploadCloud, Wifi, WifiOff, X
+  ShieldCheck, Smartphone, Sun, UploadCloud, Users, Wifi, WifiOff, X
 } from 'lucide-react';
 import { bytes, createTransferManager, MAX_FILE_SIZE, MEMORY_LIMIT } from './transfer-v2.js';
 import './styles.css';
 import './v2.css';
 import HowItWorks from './HowItWorks.jsx';
+import GroupShare from './GroupShare.jsx';
 import { packageFolder } from './folder-pack.js';
 
 const STORAGE_KEY = 'peerdrop:prefs-v2';
@@ -37,6 +38,7 @@ function App() {
   const [verificationCode, setVerificationCode] = useState(null);
   const [view, setView] = useState('transfer');
   const [showArchitecture,setShowArchitecture] = useState(()=>location.pathname === '/how-it-works');
+  const [showGroup,setShowGroup] = useState(()=>location.pathname === '/group');
   const [folderBusy,setFolderBusy] = useState(false);
   const [windowMode,setWindowMode] = useState('adaptive');
   const [benchmarks,setBenchmarks] = useState(()=>saved('peerdrop:benchmarks-v1',{}));
@@ -86,8 +88,10 @@ function App() {
   const trackRef = useRef(track); trackRef.current = track;
   if (!transfer.current) transfer.current = createTransferManager(evt => trackRef.current(evt));
   useEffect(()=>{transfer.current.setWindowMode(windowMode)},[windowMode]);
-  useEffect(()=>{const back=()=>setShowArchitecture(location.pathname === '/how-it-works');window.addEventListener('popstate',back);return()=>window.removeEventListener('popstate',back)},[]);
-  const openArchitecture=()=>{history.pushState(null,'','/how-it-works');setShowArchitecture(true)};
+  useEffect(()=>{const back=()=>{setShowArchitecture(location.pathname === '/how-it-works');setShowGroup(location.pathname === '/group')};window.addEventListener('popstate',back);return()=>window.removeEventListener('popstate',back)},[]);
+  const openArchitecture=()=>{history.pushState(null,'','/how-it-works');setShowGroup(false);setShowArchitecture(true)};
+  const openGroup=()=>{history.pushState(null,'','/group');setShowArchitecture(false);setShowGroup(true)};
+  const closeGroup=()=>{history.pushState(null,'','/');setShowGroup(false)};
   const closeArchitecture=()=>{history.pushState(null,'',room?'/?room='+room:'/');setShowArchitecture(false)};
   const signal = body => { if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(body)); };
   const clearPeer = (preserveTransfer = false) => {
@@ -275,16 +279,18 @@ function App() {
         <span className="statusdot"/> {server === 'online' ? 'Signaling online' : 'Connecting…'}
       </span><button className="icon-button" title="Toggle theme" onClick={() => setPref('theme', prefs.theme === 'light' ? 'dark' : 'light')}>
         {prefs.theme === 'light' ? <Moon size={18}/> : <Sun size={18}/>}</button>
+        <button type="button" className="how-header-link" onClick={openGroup}><Users size={14}/> Group sharing</button>
         <button type="button" className="how-header-link" onClick={openArchitecture}>How it works <ArrowRight size={14}/></button>
         <a className="github-link" href="https://github.com/pb1803/peerdrop" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
     </header>
-    <main className={showArchitecture?'v2-main':'shell v2-main'}>
-      {showArchitecture ? <HowItWorks onBack={closeArchitecture}/> : !room ? <div className="v2-landing">
+    <main className={showArchitecture||showGroup?'v2-main':'shell v2-main'}>
+      {showGroup ? <GroupShare onBack={closeGroup}/> : showArchitecture ? <HowItWorks onBack={closeArchitecture}/> : !room ? <div className="v2-landing">
         <section className="v2-hero">
           <span className="v2-kicker"><span/> SIMPLE. DIRECT. PRIVATE.</span>
           <h1>Your files.<br/><em>Your connection.</em></h1>
           <p>Share photos, documents and large files directly between devices. No accounts, no cloud uploads, and no unnecessary steps.</p>
           <div className="v2-hero-tags"><span><ShieldCheck size={17}/> Encrypted WebRTC</span><span><Globe2 size={17}/> Across networks*</span><span><Files size={17}/> Multi-file queue</span></div>
+          <button className="how-hero-link" onClick={openGroup}><Users size={17}/> Share to up to 5 devices <ArrowRight size={17}/></button>
           <button className="how-hero-link" onClick={openArchitecture}><Network size={17}/> Explore the architecture <ArrowRight size={17}/></button>
           <div className="v2-proof"><div className="v2-proof-icon"><LockKeyhole size={21}/></div><div><strong>Built for privacy</strong><small>Your files never pass through our signaling server. Some networks require an encrypted TURN relay.</small></div></div>
         </section>

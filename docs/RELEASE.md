@@ -45,3 +45,13 @@ Use Render's existing deployment history to redeploy last known-good commit
 - Interactive architecture guide at `/how-it-works` with clickable step-through and protocol tab.
 - Transient reconnect recovery still requires both tabs to remain open. Browser-refresh persistent recovery is not production ready.
 - TURN infrastructure remains external and unprovisioned; iOS/Android physical browser matrix remains unverified.
+
+## v2.4 — group mode candidate
+
+- Independent WebRTC mesh group mode, maximum 5 devices. No change to the legacy two-peer path.
+- Hash-addressed 64 KiB verified pieces, request-from-any-peer scheduling, peer-to-peer piece redistribution.
+- IndexedDB cache for persistent verified chunks, cross-transfer dedup, browser reload recovery while group seeders remain available.
+- Optional Redis group-presence TTL, configured only with actual REDIS_URL (not configured on the public Render instance).
+- Browser test suite includes actual 3-browser group sharing and IndexedDB resume.
+- Security: room-code bearer credentials. No end-user identity verification for group recipients.
+- Not provided: public/global DHT, multi-host distributed signaling, always-available remote persistence, guaranteed restrictive-NAT traversal without TURN, mobile cross-network validation.

@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import {createGroupSignaling} from './group-signaling.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL = 30 * 60 * 1000;
@@ -45,6 +46,13 @@ const send = (ws, body) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.
 export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGIN || '', serveStatic = true } = {}) {
   const rooms = new Map();
   const ipCounters = new Map();
+  let redis=null,redisReady=false;
+  const groupSignaling=createGroupSignaling({publish:async(code,peers,ttl)=>{
+    if(!redisReady||!redis||!code)return;
+    const key='peerdrop:group:'+code;
+    if(peers===0) await redis.del(key);
+    else await redis.set(key,JSON.stringify({peers,instance:process.env.RENDER_INSTANCE_ID||'local'}),{EX:Math.min(1800,Math.max(1,ttl))});
+  }});
   const counters = { connections:0, rejectedConnections:0, rejectedSignals:0, roomsCreated:0, roomsJoined:0, roomMisses:0 };
   function ipLimit(ip, category, maximum, now=Date.now()) {
     // The remote address is provided by the actual TCP connection; never trust client X-Forwarded-For.
@@ -66,11 +74,11 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     for(const [key,value] of Object.entries(SECURE_HEADERS)) res.setHeader(key,value);
-    if (pathname === '/ready') { res.setHeader('Cache-Control','no-store'); res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({ready:true,protocolVersion:2,turnConfigured:iceConfiguration().turnConfigured})); return; }
+    if (pathname === '/ready') { res.setHeader('Cache-Control','no-store'); res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({ready:true,protocolVersion:2,turnConfigured:iceConfiguration().turnConfigured,redisConfigured:!!process.env.REDIS_URL,redisConnected:redisReady,groupMaxPeers:5})); return; }
     if (pathname === '/health') {
       res.setHeader('Content-Type','application/json');
       res.setHeader('Cache-Control','no-store');
-      res.end(JSON.stringify({ status:'ok', activeRooms:rooms.size, peers:wss.clients.size, uptimeSeconds:Math.floor(process.uptime()), counters }));
+      res.end(JSON.stringify({ status:'ok', activeRooms:rooms.size, activeGroups:groupSignaling.groups.size, peers:wss.clients.size, uptimeSeconds:Math.floor(process.uptime()), counters }));
       return;
     }
     if (pathname === '/api/ice-config') {
@@ -130,6 +138,12 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
       if (++ws.messages > 240) { counters.rejectedSignals++; ws.close(1008, 'Message rate exceeded'); return; }
       let msg; try { msg = JSON.parse(raw.toString()); } catch { send(ws,{type:'error',message:'Malformed signal'}); return; }
       if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+      if(msg.type.startsWith('group-')) {
+        if(['group-create','group-join'].includes(msg.type) && (++ws.joins>12 || !ipLimit(ws.remoteIp,'rooms',MAX_ROOM_ATTEMPTS_PER_MINUTE))) {
+          counters.rejectedSignals++;send(ws,{type:'group-error',message:'Room request limit reached'});return;
+        }
+        groupSignaling.handle(ws,msg);return;
+      }
       if (msg.type === 'create') {
         if (++ws.joins > 12 || !ipLimit(ws.remoteIp,'rooms',MAX_ROOM_ATTEMPTS_PER_MINUTE)) { counters.rejectedSignals++; send(ws,{type:'error',message:'Room request limit reached'}); return; }
         leave(ws);
@@ -166,8 +180,8 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
         for (const peer of room.peers) if (peer !== ws) send(peer,{type:msg.type,data});
       }
     });
-    ws.on('close',() => leave(ws));
-    ws.on('error',() => leave(ws));
+    ws.on('close',() => {leave(ws);groupSignaling.leave(ws)});
+    ws.on('error',() => {leave(ws);groupSignaling.leave(ws)});
   });
   const heartbeat = setInterval(() => {
     const now = Date.now();
@@ -175,6 +189,7 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
       for (const peer of room.peers) { peer.room = null; send(peer,{type:'error',message:'Room expired. Create a new room.'}); send(peer,{type:'peer-left'}); }
       rooms.delete(code);
     }
+    groupSignaling.expire();
     for (const [key,value] of ipCounters) if(now-value.since > 120000) ipCounters.delete(key);
     for (const ws of wss.clients) {
       if (!ws.alive) { ws.terminate(); continue; }
@@ -184,10 +199,21 @@ export function createApp({ port = 3001, publicOrigin = process.env.PUBLIC_ORIGI
   heartbeat.unref();
   return {
     server, rooms,
-    start: () => new Promise(resolve => server.listen(port,'0.0.0.0',() => resolve(server.address()))),
+    start: async () => {
+      if(process.env.REDIS_URL) {
+        try {
+          const {createClient}=await import('redis');
+          redis=createClient({url:process.env.REDIS_URL,socket:{connectTimeout:4000,reconnectStrategy:retries=>retries<3?Math.min(200*retries,1000):false}});
+          redis.on('error',()=>{redisReady=false});
+          redis.on('ready',()=>{redisReady=true});
+          await redis.connect();redisReady=true;
+        } catch(error) {redisReady=false;console.warn('Optional Redis unavailable: using local group presence');}
+      }
+      return new Promise(resolve => server.listen(port,'0.0.0.0',() => resolve(server.address())));
+    },
     close: () => new Promise(resolve => {
       clearInterval(heartbeat); for (const ws of wss.clients) ws.terminate();
-      wss.close(() => server.close(resolve));
+      wss.close(() => server.close(()=>{if(redis?.isOpen)redis.quit().catch(()=>{}).finally(resolve);else resolve()}));
     })
   };
 }
